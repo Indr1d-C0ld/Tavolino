@@ -1,0 +1,10 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "army.dns.timrouter.tavolino",
+      "sha256_cert_fingerprints": ["F8:53:35:E8:12:F7:E6:CA:3D:F5:2E:10:3D:E0:D1:00:6A:75:45:D3:53:9F:50:39:38:B9:6B:75:65:91:23:1D"]
+    }
+  }
+]

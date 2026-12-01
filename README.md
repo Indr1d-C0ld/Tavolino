@@ -116,6 +116,17 @@ solo l'interfaccia. Sette schede:
 La scacchiera occupa tutta la larghezza e si muove trascinando o toccando; la navigazione
 scende in una barra in basso.
 
+## App per Android
+
+Tavolino si installa anche come app: una **Trusted Web Activity** che apre il tavolo a
+tutto schermo con il motore di Chrome, con la sua icona (il re in bosso) e una pagina di
+cortesia quando il server non è raggiungibile. Il tavolo resta sul server, quindi l'app
+non va aggiornata a ogni versione del sito. L'APK firmato è allegato alle release; come si
+compila e si firma è spiegato in [android/README.md](android/README.md).
+
+Dal browser del telefono, in alternativa, basta «Aggiungi a schermata Home»: il sito ha
+il suo manifest e le sue icone.
+
 ## Come è fatto
 
 | Parte | Con che cosa |

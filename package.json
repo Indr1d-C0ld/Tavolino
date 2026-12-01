@@ -1,6 +1,6 @@
 {
   "name": "tavolino",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Il tavolo da scacchi di casa: Stockfish nel browser, partite in due o a distanza, archivio con analisi, Elo, scacchiere e pezzi dettagliati, account di famiglia e pannello admin.",
   "license": "GPL-3.0-or-later",
   "repository": {

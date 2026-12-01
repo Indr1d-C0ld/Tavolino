@@ -1,0 +1,20 @@
+{
+  "name": "Tavolino",
+  "short_name": "Tavolino",
+  "description": "Il tavolo da scacchi di casa: Stockfish, partite in due o a distanza, archivio con analisi ed Elo.",
+  "lang": "it",
+  "id": "/tavolino/",
+  "start_url": "/tavolino/",
+  "scope": "/tavolino/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#14110e",
+  "theme_color": "#14110e",
+  "categories": ["games", "board"],
+  "icons": [
+    { "src": "/tavolino/app/icona-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/tavolino/app/icona-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/tavolino/app/icona-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "/tavolino/app/icona.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}
