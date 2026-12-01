@@ -1,0 +1,17 @@
+# Servizio systemd UTENTE di Tavolino (installato da deploy/pubblica.sh).
+# Log: journalctl --user -u tavolino -f
+[Unit]
+Description=Tavolino - scacchi di casa (Node, 127.0.0.1:8140, proxy Apache su /tavolino/)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Claude/balthasar-tavolino
+EnvironmentFile=%h/Claude/balthasar-tavolino/tavolino.env
+ExecStart=/usr/bin/node %h/Claude/balthasar-tavolino/app/server/index.mjs
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=20
+
+[Install]
+WantedBy=default.target

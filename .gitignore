@@ -1,0 +1,11 @@
+.data/
+dist/
+.env
+.env.*
+*.log
+node_modules/
+.output/
+pre_assets/
+social/
+.tanstack/
+.vercel/
