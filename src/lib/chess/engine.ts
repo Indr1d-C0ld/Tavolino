@@ -83,7 +83,10 @@ class StockfishClient {
   private kind: Kind | null = null;
   private boot: Promise<Kind> | null = null;
   private phase: "idle" | "waitready" | "search" = "idle";
-  private pending: { resolve: (v: { uci: string; info: SearchInfo }) => void; reject: (e: Error) => void } | null = null;
+  private pending: {
+    resolve: (v: { uci: string; info: SearchInfo }) => void;
+    reject: (e: Error) => void;
+  } | null = null;
   private info: SearchInfo = { cp: null, mate: null, depth: 0, pv: "" };
   private job: { fen: string; depth: number; movetime: number } | null = null;
 
@@ -170,7 +173,10 @@ class StockfishClient {
     }
   }
 
-  async bestMove(fen: string, level: Level): Promise<{ uci: string; info: SearchInfo; kind: Kind }> {
+  async bestMove(
+    fen: string,
+    level: Level,
+  ): Promise<{ uci: string; info: SearchInfo; kind: Kind }> {
     const kind = await this.ready();
     const my = ++this.gen;
     if (this.pending || this.phase === "search") {
@@ -205,26 +211,13 @@ class StockfishClient {
 
 export const engine = new StockfishClient();
 
-export function whiteEval(fen: string, info: SearchInfo): { cp: number | null; mate: number | null } {
+export function whiteEval(
+  fen: string,
+  info: SearchInfo,
+): { cp: number | null; mate: number | null } {
   const white = fen.split(" ")[1] !== "b";
   return {
     cp: info.cp == null ? null : white ? info.cp : -info.cp,
     mate: info.mate == null ? null : white ? info.mate : -info.mate,
   };
-}
-
-export function cpLoss(before: { cp: number | null; mate: number | null }, after: { cp: number | null; mate: number | null }, whiteMoved: boolean): number {
-  const b = toCp(before);
-  const a = toCp(after);
-  if (b == null || a == null) return 0;
-  return Math.max(0, whiteMoved ? b - a : a - b);
-}
-
-function toCp(v: { cp: number | null; mate: number | null }): number | null {
-  if (v.mate != null) {
-    if (v.mate === 0) return 0;
-    const sign = v.mate > 0 ? 1 : -1;
-    return sign * (10000 - Math.min(99, Math.abs(v.mate)) * 10);
-  }
-  return v.cp;
 }

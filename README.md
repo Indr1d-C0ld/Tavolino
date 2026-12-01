@@ -30,12 +30,17 @@ apparecchiarne uno vostro.
 
 - **Archivio** con tutte le partite, da riaprire e rivedere mossa per mossa. Si
   importano anche partite in **PGN**, una o tante insieme, incollate o da file.
-- **Analisi con Stockfish**: ogni mossa viene segnata come buona, imprecisa, errore o
-  svista, con il grafico della valutazione e la precisione dei due giocatori.
+- **Analisi con Stockfish**, fino a profondità 16 per posizione: ogni mossa viene
+  giudicata dal calo della probabilità di vittoria di chi l'ha giocata, con le soglie di
+  Lichess (imprecisione, errore, svista), il grafico della partita e la precisione dei due
+  giocatori. I matti contano come vittoria certa e le posizioni finali le giudica la
+  scacchiera, senza motore.
 - **Punteggio Elo personale** con fattore K che si stabilizza con l'esperienza, la sua
   curva nel tempo, il picco, le serie di vittorie e i giorni passati al tavolo.
 - **Aperture riconosciute** e contate, **42 traguardi** (dal primo arrocco al matto di
   cavallo, dalla miniatura alla maratona da ottanta mosse) e una **classifica comune**.
+
+![L'analisi della «partita dell'Opera» di Morphy (1858): la combinazione finale senza macchie, le sviste del Nero segnate](docs/img/analisi.jpg)
 
 ## Un tavolo da guardare
 
@@ -220,9 +225,12 @@ Sono scritti per Balthasar, ma si adattano cambiando host e cartelle.
 
 ## Limiti noti
 
-- **L'analisi va rivista.** Su alcune partite la precisione risulta 0% e le mosse che
-  portano al matto vengono giudicate male: il calcolo della perdita in centipedoni non
-  tratta ancora bene i punteggi di matto.
+- **Il motore nel browser è la versione leggera** di Stockfish: in qualche posizione
+  complicata valuta meno a fondo del motore completo. Le mosse che coincidono con quella
+  consigliata non vengono mai penalizzate, quindi il rumore non sporca giudizi e
+  precisione, ma il grafico può essere un po' più prudente del vero.
+- **Le analisi fatte prima della versione 1.0.1** usavano una formula sbagliata: basta
+  premere «Ricalcola con Stockfish» per aggiornarle.
 - **Le partite a distanza** si aggiornano interrogando il server ogni poco più di un
   secondo, non con una connessione in tempo reale.
 - **Niente email**: non c'è conferma dell'indirizzo né recupero della password. Una

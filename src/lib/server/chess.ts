@@ -1050,13 +1050,22 @@ export const saveAnalysis = createServerFn({ method: "POST" })
     const plies = Array.isArray(data.plies) ? data.plies.slice(0, 600) : [];
     if (plies.length !== moves.length)
       return { ok: false, error: "L'analisi non copre la partita." };
-    const clean: PlyNote[] = plies.map((p, i) => ({
-      san: moves[i]?.san ?? String(p.san ?? ""),
-      loss: Math.max(0, Math.min(10000, Math.round(Number(p.loss) || 0))),
-      best: Boolean(p.best),
-      cp: p.cp == null || !Number.isFinite(Number(p.cp)) ? null : Math.round(Number(p.cp)),
-    }));
-    const sum = summarizeAnalysis(clean);
+    const clean: PlyNote[] = plies.map((p, i) => {
+      const drop = Number(p.drop);
+      return {
+        san: moves[i]?.san ?? String(p.san ?? ""),
+        loss: Math.max(0, Math.min(2000, Math.round(Number(p.loss) || 0))),
+        best: Boolean(p.best),
+        cp:
+          p.cp == null || !Number.isFinite(Number(p.cp))
+            ? null
+            : Math.max(-1000, Math.min(1000, Math.round(Number(p.cp)))),
+        ...(p.drop != null && Number.isFinite(drop)
+          ? { drop: Math.round(Math.max(0, Math.min(100, drop)) * 10) / 10 }
+          : {}),
+      };
+    });
+    const sum = summarizeAnalysis(clean, turnOf(String(row.initial_fen)));
     const updated = await sql<Row>`update games set
       analysis = ${JSON.stringify(clean)}::jsonb,
       accuracy_white = ${sum.accuracyWhite},

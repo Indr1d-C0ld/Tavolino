@@ -21,9 +21,17 @@ export type StoredMove = {
 
 export type PlyNote = {
   san: string;
+  /** Perdita in centipedoni per chi ha mosso (i matti valgono 1000): solo per riferimento. */
   loss: number;
   best: boolean;
+  /** Valutazione dopo la mossa, dal punto di vista del Bianco (i matti valgono ±1000). */
   cp: number | null;
+  /**
+   * Calo della probabilità di vittoria di chi ha mosso, in punti percentuali (0–100).
+   * È quello che decide etichette e precisione. Manca nelle analisi salvate prima
+   * della correzione: quelle si ricalcolano.
+   */
+  drop?: number;
 };
 
 export type AnalysisPayload = {
@@ -476,10 +484,91 @@ export function timeControlTag(initialMs: number | null, incrementMs: number): s
   return `${Math.round(initialMs / 1000)}+${Math.round(incrementMs / 1000)}`;
 }
 
-export function tagOf(
-  loss: number,
+// ── Analisi ──────────────────────────────────────────────────────────────
+//
+// Le mosse si giudicano dal calo della probabilità di vittoria di chi muove, non
+// dai centipedoni: perdere 300 punti da +900 non cambia niente, perderli da +100
+// cambia la partita. Curva e formule sono quelle pubbliche di Lichess.
+
+/** Valutazione dal punto di vista del Bianco: centipedoni oppure matto in N (positivo = matta il Bianco). */
+export type WhiteEval = { cp: number | null; mate: number | null };
+
+/** Probabilità di vittoria del Bianco (0–100), o null se la valutazione manca. */
+export function whiteWinPercent(e: WhiteEval | null | undefined): number | null {
+  if (!e) return null;
+  if (e.mate != null && e.mate !== 0) return e.mate > 0 ? 100 : 0;
+  if (e.cp == null) return null;
+  const cp = Math.max(-1000, Math.min(1000, e.cp));
+  return 50 + 50 * (2 / (1 + Math.exp(-0.00368208 * cp)) - 1);
+}
+
+/** Centipedoni dal punto di vista del Bianco, con i matti a ±1000 (per grafico e perdita). */
+export function whiteCp(e: WhiteEval | null | undefined): number | null {
+  if (!e) return null;
+  if (e.mate != null && e.mate !== 0) return e.mate > 0 ? 1000 : -1000;
+  return e.cp == null ? null : Math.max(-1000, Math.min(1000, e.cp));
+}
+
+/**
+ * Valutazione di una posizione finale, senza motore: matto, stallo o materiale
+ * insufficiente. Null se la partita non è finita lì.
+ */
+export function terminalEval(fen: string): WhiteEval | null {
+  let chess: Chess;
+  try {
+    chess = new Chess(fen);
+  } catch {
+    return null;
+  }
+  if (chess.isCheckmate()) return { cp: null, mate: chess.turn() === "w" ? -1 : 1 };
+  if (chess.isStalemate() || chess.isInsufficientMaterial()) return { cp: 0, mate: null };
+  return null;
+}
+
+/**
+ * La nota di una mossa, date le valutazioni (lato Bianco) prima e dopo.
+ *
+ * Se la mossa giocata è proprio quella che il motore consigliava, non può aver
+ * perso niente: un calo fra le due valutazioni è solo rumore della ricerca (una
+ * posizione valutata più a fondo dell'altra). In quel caso la valutazione dopo
+ * non scende sotto quella di prima, e calo e perdita sono zero.
+ */
+export function plyNote(
+  san: string,
+  mover: "w" | "b",
+  before: WhiteEval | null,
+  after: WhiteEval | null,
   best: boolean,
-): "best" | "good" | "inaccuracy" | "mistake" | "blunder" {
+): PlyNote {
+  const sign = mover === "w" ? 1 : -1;
+  const cb = whiteCp(before);
+  let ca = whiteCp(after);
+  const wb = whiteWinPercent(before);
+  let wa = whiteWinPercent(after);
+  if (best && wb != null && wa != null && sign * (wb - wa) > 0) {
+    wa = wb;
+    ca = cb;
+  }
+  const drop = wb == null || wa == null ? 0 : Math.max(0, sign * (wb - wa));
+  const loss = cb == null || ca == null ? 0 : Math.max(0, sign * (cb - ca));
+  return { san, loss: Math.round(loss), best, cp: ca, drop: Math.round(drop * 10) / 10 };
+}
+
+export type MoveTag = "best" | "good" | "inaccuracy" | "mistake" | "blunder";
+
+/**
+ * Etichetta di una mossa. Con `drop` (analisi nuove): soglie di Lichess sul calo
+ * della probabilità di vittoria, 5 / 10 / 15 punti. Senza (analisi vecchie): le
+ * soglie in centipedoni di prima.
+ */
+export function tagOf(loss: number, best: boolean, drop?: number | null): MoveTag {
+  if (drop != null) {
+    if (best || drop < 2) return "best";
+    if (drop < 5) return "good";
+    if (drop < 10) return "inaccuracy";
+    if (drop < 15) return "mistake";
+    return "blunder";
+  }
   if (best || loss <= 8) return "best";
   if (loss <= 30) return "good";
   if (loss <= 80) return "inaccuracy";
@@ -487,59 +576,59 @@ export function tagOf(
   return "blunder";
 }
 
-export function tagGlyph(tag: ReturnType<typeof tagOf>): string {
-  if (tag === "best") return "";
-  if (tag === "good") return "";
+export function tagGlyph(tag: MoveTag): string {
   if (tag === "inaccuracy") return "?!";
   if (tag === "mistake") return "?";
-  return "??";
+  if (tag === "blunder") return "??";
+  return "";
 }
 
-export function accuracyFromLosses(losses: number[]): number | null {
-  if (!losses.length) return null;
-  const avg = losses.reduce((a, b) => a + b, 0) / losses.length;
-  const raw = 103.1668 * Math.exp(-0.04354 * Math.min(avg, 1000)) - 3.1669;
-  return Math.round(Math.max(0, Math.min(100, raw)));
+/** Precisione di una singola mossa (0–100) dal calo della probabilità di vittoria. */
+export function moveAccuracy(drop: number): number {
+  const raw = 103.1668 * Math.exp(-0.04354 * Math.max(0, drop)) - 3.1669 + 1;
+  return Math.max(0, Math.min(100, raw));
 }
 
-export function summarizeAnalysis(plies: PlyNote[]) {
-  const white: number[] = [];
-  const black: number[] = [];
-  let blundersWhite = 0;
-  let blundersBlack = 0;
-  let mistakesWhite = 0;
-  let mistakesBlack = 0;
-  let inaccWhite = 0;
-  let inaccBlack = 0;
+/**
+ * Precisione di un giocatore: media fra la media aritmetica e quella armonica
+ * delle precisioni delle sue mosse. L'armonica pesa di più le sviste gravi, come
+ * fa Lichess, senza che una sola mossa porti tutto a zero.
+ */
+export function accuracyFromDrops(drops: number[]): number | null {
+  if (!drops.length) return null;
+  const acc = drops.map(moveAccuracy);
+  const mean = acc.reduce((a, b) => a + b, 0) / acc.length;
+  const harmonic = acc.length / acc.reduce((a, b) => a + 1 / Math.max(1, b), 0);
+  return Math.round(Math.max(0, Math.min(100, (mean + harmonic) / 2)));
+}
+
+/**
+ * Riepilogo di un'analisi. `firstMover` è chi muove per primo nella partita: in
+ * una partita che parte da una posizione col Nero al tratto, la prima nota è sua.
+ */
+export function summarizeAnalysis(plies: PlyNote[], firstMover: "w" | "b" = "w") {
+  const drops = { w: [] as number[], b: [] as number[] };
+  const count = {
+    w: { blunder: 0, mistake: 0, inaccuracy: 0 },
+    b: { blunder: 0, mistake: 0, inaccuracy: 0 },
+  };
+  const complete = plies.every((p) => p.drop != null);
   plies.forEach((p, i) => {
-    const tag = tagOf(Math.max(0, Math.round(p.loss)), p.best);
-    const side = i % 2 === 0 ? white : black;
-    side.push(Math.max(0, p.loss));
-    const bag =
-      i % 2 === 0
-        ? {
-            b: () => (blundersWhite += 1),
-            m: () => (mistakesWhite += 1),
-            n: () => (inaccWhite += 1),
-          }
-        : {
-            b: () => (blundersBlack += 1),
-            m: () => (mistakesBlack += 1),
-            n: () => (inaccBlack += 1),
-          };
-    if (tag === "blunder") bag.b();
-    else if (tag === "mistake") bag.m();
-    else if (tag === "inaccuracy") bag.n();
+    const side: "w" | "b" = (i % 2 === 0) === (firstMover === "w") ? "w" : "b";
+    const tag = tagOf(Math.max(0, Math.round(p.loss)), p.best, p.drop);
+    if (p.drop != null) drops[side].push(p.drop);
+    if (tag === "blunder" || tag === "mistake" || tag === "inaccuracy") count[side][tag] += 1;
   });
   return {
-    accuracyWhite: accuracyFromLosses(white),
-    accuracyBlack: accuracyFromLosses(black),
-    blundersWhite,
-    blundersBlack,
-    mistakesWhite,
-    mistakesBlack,
-    inaccuraciesWhite: inaccWhite,
-    inaccuraciesBlack: inaccBlack,
+    // Senza i cali (analisi vecchie) la precisione non si calcola: meglio niente che un numero sbagliato.
+    accuracyWhite: complete ? accuracyFromDrops(drops.w) : null,
+    accuracyBlack: complete ? accuracyFromDrops(drops.b) : null,
+    blundersWhite: count.w.blunder,
+    blundersBlack: count.b.blunder,
+    mistakesWhite: count.w.mistake,
+    mistakesBlack: count.b.mistake,
+    inaccuraciesWhite: count.w.inaccuracy,
+    inaccuraciesBlack: count.b.inaccuracy,
   };
 }
 

@@ -1,7 +1,20 @@
-import { cpLoss, engine, whiteEval } from "./engine";
-import { levelById, type PlyNote, type StoredMove } from "./domain";
+import { engine, whiteEval } from "./engine";
+import {
+  levelById,
+  plyNote,
+  terminalEval,
+  turnOf,
+  type PlyNote,
+  type StoredMove,
+  type WhiteEval,
+} from "./domain";
 
-const ANALYSIS = { ...levelById(6), slip: 0, depth: 8, movetime: 180, skill: 20 };
+/**
+ * Stockfish a piena forza, fino a profondità 16 o 1,2 secondi per posizione
+ * (quello che arriva prima). Con meno, le valutazioni di due posizioni vicine
+ * ballano abbastanza da far sembrare errori mosse buone.
+ */
+const ANALYSIS = { ...levelById(8), slip: 0, skill: 20, depth: 16, movetime: 1200 };
 
 function same(a: string, b: string) {
   return a.toLowerCase() === b.toLowerCase();
@@ -13,24 +26,27 @@ export async function analyzeLine(
   onProgress: (done: number, total: number) => void,
 ): Promise<PlyNote[]> {
   const fens = [initialFen, ...moves.map((m) => m.fen)];
-  const marks: { best: string; cp: number | null; mate: number | null }[] = [];
+  const marks: { best: string; eval: WhiteEval | null }[] = [];
   for (let i = 0; i < fens.length; i += 1) {
-    const found = await engine.bestMove(fens[i], ANALYSIS);
-    const evalWhite = whiteEval(fens[i], found.info);
-    marks.push({ best: found.uci, cp: evalWhite.cp, mate: evalWhite.mate });
-    onProgress(i, fens.length);
+    // Matto o stallo: lo dice la scacchiera, non serve il motore (che risponderebbe
+    // «matto in 0», un punteggio senza segno).
+    const end = terminalEval(fens[i]);
+    if (end) {
+      marks.push({ best: "", eval: end });
+    } else {
+      const found = await engine.bestMove(fens[i], ANALYSIS);
+      const e = whiteEval(fens[i], found.info);
+      marks.push({ best: found.uci, eval: e.cp == null && e.mate == null ? null : e });
+    }
+    onProgress(i + 1, fens.length);
   }
-  onProgress(fens.length, fens.length);
-  return moves.map((m, i) => {
-    const before = marks[i];
-    const after = marks[i + 1];
-    const whiteMoved = fens[i].split(" ")[1] !== "b";
-    const loss = cpLoss(before, after, whiteMoved);
-    return {
-      san: m.san,
-      loss,
-      best: same(m.uci, before.best),
-      cp: after?.cp ?? null,
-    };
-  });
+  return moves.map((m, i) =>
+    plyNote(
+      m.san,
+      turnOf(fens[i]),
+      marks[i].eval,
+      marks[i + 1]?.eval ?? null,
+      same(m.uci, marks[i].best),
+    ),
+  );
 }
