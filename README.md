@@ -1,9 +1,10 @@
 # TAVOLINO
 
 **Il tavolo da scacchi di casa.** Si gioca dal browser, sul computer o sul telefono,
-senza installare niente: contro Stockfish, in due allo stesso tavolo o a distanza con il
-codice di una stanza. Ogni partita finisce in archivio con l'analisi del motore, ognuno
-ha il suo punteggio Elo e la classifica di casa decide chi sparecchia.
+senza installare niente (o con l'app per Android): contro Stockfish, in due allo stesso
+tavolo o a distanza con il codice di una stanza. Ogni partita finisce in archivio con
+l'analisi del motore, ognuno ha il suo punteggio Elo e la classifica di casa decide chi
+sparecchia.
 
 Da noi è il tavolo della famiglia: gira su **Balthasar**, il server di casa, con le
 iscrizioni chiuse e un account per ognuno. Questo repository è il codice completo, per
@@ -118,14 +119,44 @@ scende in una barra in basso.
 
 ## App per Android
 
-Tavolino si installa anche come app: una **Trusted Web Activity** che apre il tavolo a
-tutto schermo con il motore di Chrome, con la sua icona (il re in bosso) e una pagina di
-cortesia quando il server non è raggiungibile. Il tavolo resta sul server, quindi l'app
-non va aggiornata a ogni versione del sito. L'APK firmato è allegato alle release; come si
-compila e si firma è spiegato in [android/README.md](android/README.md).
+![Tavolino per Android: l'icona del re in bosso](docs/img/app-android.jpg)
+
+Tavolino si installa anche come app, con la sua icona (il re in bosso) fra le altre del
+telefono. È una **Trusted Web Activity**: un guscio Android minimo che apre il tavolo a
+tutto schermo con il motore di Chrome, quindi con Stockfish in WebAssembly come nel
+browser.
+
+- **Si aggiorna da sola.** Il tavolo vero resta sul server: quando il sito cambia, l'app
+  mostra già la versione nuova, senza reinstallare niente. Va ripubblicata solo se
+  cambiano nome, icona o indirizzo.
+- **Si entra una volta.** Al primo avvio si accede con il proprio account, come dal
+  browser, e l'accesso resta ricordato.
+- **Senza rete** compare una pagina di cortesia con il re in bosso, invece della pagina
+  d'errore del browser.
+- **Senza Chrome** (o un browser compatibile come Edge o Samsung Internet) l'app apre il
+  tavolo in una sua WebView.
+- Serve **Android 7** o più recente.
+
+**Installarla.** L'APK firmato è allegato a ogni release:
+[tavolino-1.1.0.apk](https://github.com/Indr1d-C0ld/Tavolino/releases/download/v1.1.0/tavolino-1.1.0.apk)
+(o l'ultima versione dalla [pagina delle release](https://github.com/Indr1d-C0ld/Tavolino/releases)).
+Lo si apre dal telefono e si permette l'installazione da origini sconosciute; in
+alternativa, con il debug wireless, `adb install -r tavolino-1.1.0.apk`.
+
+Così com'è, l'app apre il **nostro** tavolo (`timrouter.dns.army/tavolino/`), che ha le
+iscrizioni chiuse. Per un tavolo vostro si cambiano indirizzo e nome del pacchetto in
+`android/genera.mjs` e si ricompila con la propria chiave:
+
+```bash
+node android/genera.mjs   # rigenera il progetto Android con Bubblewrap
+bash android/compila.sh   # compila e firma: android/dist/tavolino-<versione>.apk e .aab
+```
+
+Strumenti richiesti, chiave di firma e collegamento fra dominio e app sono spiegati in
+[android/README.md](android/README.md).
 
 Dal browser del telefono, in alternativa, basta «Aggiungi a schermata Home»: il sito ha
-il suo manifest e le sue icone.
+il suo manifest e le sue icone, e diventa un'app installata anche su iPhone.
 
 ## Come è fatto
 
@@ -138,6 +169,7 @@ il suo manifest e le sue icone.
 | Regole | chess.js |
 | Motore | Stockfish 19 «lite single» in WebAssembly, in un Web Worker nel browser |
 | Grafica | SVG disegnati a mano, texture procedurali con `feTurbulence` |
+| App Android | Trusted Web Activity generata con la libreria di Bubblewrap |
 
 Qualche dettaglio:
 
@@ -166,6 +198,7 @@ src/
   lib/auth/          Better Auth, middleware, sessione nel browser
 migrations/          schema SQL
 deploy/              servizio systemd, proxy Apache, script di pubblicazione
+android/             app per Android (Trusted Web Activity con Bubblewrap)
 public/engines/      Stockfish in WebAssembly
 ```
 
@@ -246,6 +279,9 @@ Sono scritti per Balthasar, ma si adattano cambiando host e cartelle.
   secondo, non con una connessione in tempo reale.
 - **Niente email**: non c'è conferma dell'indirizzo né recupero della password. Una
   password dimenticata la reimposta l'amministratore dal pannello.
+- **L'app per Android mostra una sottile barra con l'indirizzo** in cima: per toglierla
+  il dominio deve pubblicare il suo `assetlinks.json` (vedi
+  [android/README.md](android/README.md)), che da noi non c'è ancora.
 - Nelle partite importate da PGN i nomi dei giocatori vengono tagliati a 24 caratteri.
 
 ## Storia
