@@ -78,6 +78,15 @@ function parseInfo(line: string): SearchInfo | null {
   };
 }
 
+export type EngineState = "idle" | "loading" | "ready" | "failed";
+
+/**
+ * Quanto aspetta una mossa prima di arrendersi al motore interno. Da casa Stockfish
+ * (1,8 MB) può metterci quasi un minuto ad arrivare al primo caricamento: meglio
+ * aspettare che giocare con un motore che conta solo il materiale.
+ */
+const MOVE_WAIT_MS = 120_000;
+
 class StockfishClient {
   private worker: Worker | null = null;
   private kind: Kind | null = null;
@@ -89,6 +98,25 @@ class StockfishClient {
   } | null = null;
   private info: SearchInfo = { cp: null, mate: null, depth: 0, pv: "" };
   private job: { fen: string; depth: number; movetime: number } | null = null;
+  private listeners = new Set<(s: EngineState) => void>();
+  state: EngineState = "idle";
+
+  private setState(s: EngineState) {
+    this.state = s;
+    for (const l of this.listeners) l(s);
+  }
+
+  /** Per l'interfaccia: «sto caricando Stockfish», «pronto», «non è partito». */
+  subscribe(listener: (s: EngineState) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  /** Comincia a scaricare Stockfish senza aspettarlo (all'apertura del tavolo). */
+  preload() {
+    if (typeof Worker === "undefined") return;
+    void this.ready();
+  }
 
   ready(): Promise<Kind> {
     if (this.kind) return Promise.resolve(this.kind);
@@ -96,40 +124,41 @@ class StockfishClient {
     return this.boot;
   }
 
+  /**
+   * Avvia il worker e aspetta «uciok» senza limite di tempo: un caricamento lento
+   * non è un guasto. Solo un errore vero (file mancante, WebAssembly non
+   * supportato) fa ripiegare sul motore interno, e il tentativo successivo riprova.
+   */
   private start(): Promise<Kind> {
+    this.setState("loading");
     return new Promise((resolve) => {
       let done = false;
-      const finish = (k: Kind) => {
+      const fail = () => {
         if (done) return;
         done = true;
-        this.kind = k;
-        resolve(k);
+        this.worker?.terminate();
+        this.worker = null;
+        this.boot = null;
+        this.setState("failed");
+        resolve("fallback");
       };
       try {
         const worker = new Worker(`${import.meta.env.BASE_URL}engines/stockfish-19-lite-single.js`);
         this.worker = worker;
-        const timer = window.setTimeout(() => {
-          worker.terminate();
-          this.worker = null;
-          finish("fallback");
-        }, 10000);
-        worker.onerror = () => {
-          window.clearTimeout(timer);
-          worker.terminate();
-          this.worker = null;
-          finish("fallback");
-        };
+        worker.onerror = fail;
         worker.onmessage = (ev: MessageEvent<unknown>) => {
           const line = typeof ev.data === "string" ? ev.data : "";
-          if (!done && (line === "uciok" || line.startsWith("uciok"))) {
-            window.clearTimeout(timer);
-            finish("stockfish");
+          if (!done && line.startsWith("uciok")) {
+            done = true;
+            this.kind = "stockfish";
+            this.setState("ready");
+            resolve("stockfish");
           }
           this.onLine(line);
         };
         worker.postMessage("uci");
       } catch {
-        finish("fallback");
+        fail();
       }
     });
   }
@@ -177,8 +206,12 @@ class StockfishClient {
     fen: string,
     level: Level,
   ): Promise<{ uci: string; info: SearchInfo; kind: Kind }> {
-    const kind = await this.ready();
     const my = ++this.gen;
+    const kind = await Promise.race([
+      this.ready(),
+      new Promise<Kind>((r) => setTimeout(() => r("fallback"), MOVE_WAIT_MS)),
+    ]);
+    if (my !== this.gen) throw new Error("annullata");
     if (this.pending || this.phase === "search") {
       if (this.phase === "search") this.skipBest += 1;
       this.phase = "idle";

@@ -6,7 +6,7 @@ import { Board } from "./board";
 import { PieceDefs, PieceSvg } from "./pieces";
 import { frameTexture, squareTexture } from "./textures";
 import { Btn, Field, Panel, TextInput } from "@/components/ui";
-import { engine, whiteEval } from "@/lib/chess/engine";
+import { engine, whiteEval, type EngineState } from "@/lib/chess/engine";
 import { playWood } from "@/lib/chess/sound";
 import {
   BOARD_THEMES,
@@ -75,6 +75,7 @@ export function PlayScreen({ resumeId, room }: { resumeId?: string; room?: strin
   const [error, setError] = useState<string | null>(null);
   const [thinking, setThinking] = useState(false);
   const [engineLabel, setEngineLabel] = useState("Stockfish 19");
+  const [engineState, setEngineState] = useState<EngineState>(engine.state);
   const [liveCp, setLiveCp] = useState<number | null>(null);
   const [orientation, setOrientation] = useState<Orientation>("white");
   const [settings, setSettings] = useState(false);
@@ -168,6 +169,16 @@ export function PlayScreen({ resumeId, room }: { resumeId?: string; room?: strin
     });
   }, [room, me.data, qc]);
 
+  // Stockfish pesa 1,8 MB: si comincia a scaricarlo appena si apre il tavolo.
+  useEffect(() => {
+    const off = engine.subscribe(setEngineState);
+    setEngineState(engine.state);
+    engine.preload();
+    return () => {
+      off();
+    };
+  }, []);
+
   useEffect(() => {
     if (!game || game.mode !== "engine" || game.status !== "playing" || !me.data) {
       setThinking(false);
@@ -188,7 +199,11 @@ export function PlayScreen({ resumeId, room }: { resumeId?: string; room?: strin
       try {
         const found = await engine.bestMove(game.fen, levelSpec);
         if (cancel) return;
-        setEngineLabel(found.kind === "stockfish" ? "Stockfish 19" : "Motore interno");
+        setEngineLabel(
+          found.kind === "stockfish"
+            ? "Stockfish 19"
+            : "Motore interno di riserva (Stockfish non è partito: ricarica la pagina)",
+        );
         const evalWhite = whiteEval(game.fen, found.info);
         setLiveCp(evalWhite.cp);
         let uci = found.uci;
@@ -377,7 +392,11 @@ export function PlayScreen({ resumeId, room }: { resumeId?: string; room?: strin
         )}
         {game?.mode === "engine" && game.status === "playing" ? (
           <p className="mt-2 text-xs text-muted">
-            {thinking ? `${engineLabel} sta calcolando` : engineLabel}
+            {thinking && engineState === "loading"
+              ? "Carico Stockfish… la prima volta può volerci un minuto"
+              : thinking
+                ? `${engineLabel} sta calcolando`
+                : engineLabel}
             {liveCp != null ? ` · ${liveCp > 0 ? "+" : ""}${(liveCp / 100).toFixed(1)}` : ""}
           </p>
         ) : null}

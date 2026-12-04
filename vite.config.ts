@@ -95,6 +95,15 @@ export default defineConfig(({ command, isPreview }) => ({
             // PGlite carica pglite.wasm/pglite.data accanto al suo modulo: copiamo il
             // pacchetto intero in .output/server/node_modules invece di impacchettarlo.
             traceDeps: ["@electric-sql/pglite*"],
+            // Stockfish (1,8 MB) viaggia compresso e resta nella cache del browser:
+            // dal server di casa scaricarlo può richiedere quasi un minuto.
+            compressPublicAssets: { gzip: true, brotli: true },
+            routeRules: {
+              // Nitro antepone da solo il prefisso (baseURL)
+              "/engines/**": {
+                headers: { "cache-control": "public, max-age=2592000, immutable" },
+              },
+            },
           }),
         ]
       : []),
