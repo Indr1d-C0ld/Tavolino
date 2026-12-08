@@ -14,7 +14,14 @@ export function RedirectToSignIn({ to = SIGN_IN_PATH }: { to?: string }) {
  * i progressi creando un account, e chiede conferma prima di uscire, perché
  * uscendo il profilo ospite non è più recuperabile.
  */
-export function UserButton({ name }: { name?: string | null }) {
+export function UserButton({
+  name,
+  canRegister = true,
+}: {
+  name?: string | null;
+  /** Con le iscrizioni chiuse un ospite non può creare un account, solo entrare in uno. */
+  canRegister?: boolean;
+}) {
   const user = useCurrentUser();
   const [busy, setBusy] = useState(false);
   if (!user) return null;
@@ -24,7 +31,9 @@ export function UserButton({ name }: { name?: string | null }) {
     if (
       user?.isAnonymous &&
       !window.confirm(
-        "Stai giocando come ospite: uscendo perderai partite e punteggio. Per tenerli, crea un account. Uscire comunque?",
+        canRegister
+          ? "Stai giocando come ospite: uscendo perderai partite e punteggio. Per tenerli, crea un account. Uscire comunque?"
+          : "Stai giocando come ospite: uscendo perderai partite e punteggio da ospite. Uscire comunque?",
       )
     ) {
       return;
@@ -42,10 +51,10 @@ export function UserButton({ name }: { name?: string | null }) {
       {user.isAnonymous ? (
         <Link
           to="/login"
-          search={{ modo: "registrati" }}
+          search={canRegister ? { modo: "registrati" } : {}}
           className="rounded-full border border-primary/60 px-3 py-1 text-xs whitespace-nowrap text-primary hover:bg-primary/10"
         >
-          Salva i progressi
+          {canRegister ? "Salva i progressi" : "Ho un account"}
         </Link>
       ) : null}
       <button

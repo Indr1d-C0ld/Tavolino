@@ -130,7 +130,9 @@ function Login() {
           <p className="font-display text-4xl">Tavolino</p>
           <p className="mt-2 text-sm text-muted">
             {guest
-              ? "Stai giocando come ospite. Crea un account per tenere partite e punteggio su ogni dispositivo."
+              ? canRegister
+                ? "Stai giocando come ospite. Crea un account per tenere partite e punteggio su ogni dispositivo."
+                : "Stai giocando come ospite. Se hai un account di casa, entra: le partite da ospite passano nel suo archivio."
               : settings.data?.welcome || "Scacchi di casa. Il tuo punteggio, la tua crescita."}
           </p>
         </div>
@@ -247,7 +249,9 @@ function Login() {
                 Gioca subito come ospite
               </Btn>
               <p className="mt-2 text-center text-xs text-muted">
-                Senza registrazione. Potrai salvare i progressi in un account quando vuoi.
+                {canRegister
+                  ? "Senza registrazione. Potrai salvare i progressi in un account quando vuoi."
+                  : "Senza registrazione: partite e punteggio restano su questo dispositivo finché non esci."}
               </p>
             </>
           ) : null}

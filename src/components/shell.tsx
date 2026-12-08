@@ -67,7 +67,10 @@ export function Shell({ children, wide = false }: { children: ReactNode; wide?: 
               {me.data ? me.data.rating : "—"}
             </span>
             <div className="account-slot max-w-[60vw]">
-              <UserButton name={me.data?.displayName} />
+              <UserButton
+                name={me.data?.displayName}
+                canRegister={settings.data?.registrations !== false}
+              />
             </div>
           </div>
         </div>
