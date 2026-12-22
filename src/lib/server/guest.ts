@@ -50,4 +50,18 @@ export async function adoptGuest(guestId: string, userId: string): Promise<void>
     select ${userId}, code, unlocked_at from achievements where user_id = ${guestId}
     on conflict (user_id, code) do nothing`;
   await sql`delete from achievements where user_id = ${guestId}`;
+
+  // Allenamento: quello che l'account ha già vale di più, il resto si aggiunge.
+  await sql`insert into opening_progress
+    select ${userId}, line_id, side, runs, clean, best_errors, last_at, due_at
+    from opening_progress where user_id = ${guestId}
+    on conflict (user_id, line_id, side) do nothing`;
+  await sql`delete from opening_progress where user_id = ${guestId}`;
+  await sql`insert into puzzle_attempts
+    select ${userId}, puzzle_id, ok, tries, delta, at from puzzle_attempts where user_id = ${guestId}
+    on conflict (user_id, puzzle_id) do nothing`;
+  await sql`delete from puzzle_attempts where user_id = ${guestId}`;
+  await sql`update puzzle_profile set user_id = ${userId} where user_id = ${guestId}
+    and not exists (select 1 from puzzle_profile where user_id = ${userId})`;
+  await sql`delete from puzzle_profile where user_id = ${guestId}`;
 }

@@ -2,7 +2,8 @@
 
 **Il tavolo da scacchi di casa.** Si gioca dal browser, sul computer o sul telefono,
 senza installare niente (o con l'app per Android): contro Stockfish, in due allo stesso
-tavolo o a distanza con il codice di una stanza. Ogni partita finisce in archivio con
+tavolo o a distanza con il codice di una stanza. Fra una partita e l'altra ci si allena
+con **188 linee d'apertura** e **1208 enigmi**. Ogni partita finisce in archivio con
 l'analisi del motore, ognuno ha il suo punteggio Elo e la classifica di casa decide chi
 sparecchia.
 
@@ -15,17 +16,95 @@ apparecchiarne uno vostro.
 ## Come si gioca
 
 - **Contro il motore.** Stockfish 19, compilato in WebAssembly, gira direttamente nel
-  browser di chi gioca. Otto livelli, da «Primi passi» (circa 600) a «Grande maestro» e
-  fino a Stockfish a piena forza; i livelli bassi sbagliano apposta, con una probabilità
-  che cala salendo. Se il motore non si carica entra in gioco un avversario di riserva
-  più semplice, scritto in TypeScript.
+  browser di chi gioca. Otto livelli, da «Primi passi» a Stockfish a piena forza, con la
+  forza [misurata](#quanto-sono-forti-i-livelli) facendoli giocare. Nessun livello muove a
+  caso: i più bassi si accontentano di mosse meno buone, entro un limite preciso. Le prime
+  mosse vengono dal repertorio di aperture, così le partite non cominciano tutte uguali.
+- **Suggerimenti** e valutazione dal vivo nelle partite non valutate.
 - **In due allo stesso tavolo**, passandosi il dispositivo. Si gira la scacchiera con un
   tocco.
 - **A distanza.** Uno apre una stanza, manda il codice all'altro e la partita si gioca in
   diretta.
 - **Orologio facoltativo**: 1+0, 3+2, 5+0, 10+5, 15+10, 30+0 o una cadenza a scelta.
-- **Si parte da dove si vuole**: una posizione FEN qualsiasi come inizio partita.
-- Patta, abbandono, mossa ritirata, promozione a scelta, suono dei pezzi sul legno.
+- **Si parte da dove si vuole**: una posizione FEN qualsiasi, il punto d'arrivo di
+  un'apertura, un enigma o una posizione di una partita già giocata. Queste partite non
+  sono valutate, e nemmeno quelle in cui si ritira una mossa.
+- **Anche da tastiera**: frecce per spostarsi sulla scacchiera, Invio per scegliere e
+  muovere, con la casa letta ad alta voce dai lettori di schermo.
+- Patta, abbandono, mossa ritirata, promozione a scelta, pezzi catturati e vantaggio di
+  materiale, mosse in notazione italiana (R D T A C), suono dei pezzi sul legno.
+
+## Quanto sono forti i livelli
+
+Stockfish calcola le mosse candidate con il loro valore; il livello ne sceglie una, più
+spesso quella buona, e non accetta mai una perdita oltre il suo tetto. Dal «Circolo» in su
+il tetto è sotto il valore di un pezzo: un cavallo non si lascia in presa così. Un matto in
+una mossa si gioca sempre, a ogni livello.
+
+| Livello | Punteggio dichiarato | Misurato | Perdita massima per mossa (centesimi di pedone) |
+|---|---|---|---|
+| Primi passi | 550 | 521 | 500 |
+| Scolaro | 850 | 832 | 380 |
+| Circolo | 1200 | 1214 | 280 |
+| Agonista | 1500 | 1503 | 210 |
+| Esperto | 1800 | 1778 | 150 |
+| Maestro | 2200 | 2221 | 105 |
+| Grande maestro | 2550 | 2557 | 80 |
+| Stockfish | 3000 | non misurato | 0 |
+
+Il punteggio viene da un torneo di 576 partite, fra livelli vicini e contro Stockfish
+limitato con `UCI_Elo` (`scripts/motore/torneo.mjs`). È la scala dei motori, utile per
+confrontare i livelli fra loro: non corrisponde al punteggio di una federazione o di un sito
+di gioco. Il livello massimo non è misurato: è Stockfish senza freni.
+
+## Aperture
+
+![L'elenco delle aperture](docs/img/aperture.jpg)
+
+**188 linee** in 48 famiglie, dall'Italiana alla Najdorf, dal Sistema di Londra al
+Grünfeld, gambetti compresi. Ognuna ha il codice ECO, una difficoltà e due righe che
+spiegano l'idea. Si cercano per nome, per codice o scrivendo le mosse.
+
+- **Guarda**: si scorre la linea con le frecce.
+- **Impara**: si gioca la propria parte seguendo la freccia, l'avversario risponde.
+- **Prova**: a memoria. Al primo errore si illumina il pezzo, al secondo la mossa. Se la
+  mossa è buona ma appartiene a un'altra apertura, il tavolo lo dice e non conta l'errore.
+
+![Una linea da imparare: la Najdorf vista dal Nero](docs/img/impara.jpg)
+
+Ogni linea si studia con il Bianco o con il Nero. Quelle riuscite tornano da ripassare dopo
+1, 3, 7, 16, 35 e 70 giorni. Da una linea finita si può continuare la partita contro il
+motore.
+
+Le linee sono scritte a mano in `src/lib/chess/openings-data.ts`; i test ne controllano la
+legalità e `scripts/motore/controlla-aperture.mjs` le fa valutare a Stockfish. I gambetti
+scorretti sono indicati come tali.
+
+## Enigmi
+
+![Un enigma: matto in due mosse](docs/img/enigma.jpg)
+
+**1208 posizioni** nate da partite fra motori, non copiate da una raccolta: matto in una,
+due, tre o quattro mosse, mossa vincente, difesa unica, sacrifici, scacchi di scoperta,
+promozioni, mosse quiete, finali.
+
+- **I matti sono dimostrati.** Un risolutore esatto (`scripts/enigmi/matto.cpp`) prova tutte
+  le difese: il numero di mosse è il minimo possibile e la mossa chiave è una sola.
+- **Le altre soluzioni sono uniche** secondo Stockfish: la seconda scelta vale molto meno.
+- **Punteggio degli enigmi** separato da quello delle partite: ogni enigma proposto è vicino
+  alla forza di chi gioca.
+- **La risposta che smentisce**: se la mossa è sbagliata si vede perché.
+- **Enigma del giorno**, uguale per tutta la casa, e **ripasso** di quelli sbagliati.
+- **I tuoi errori**: le sviste delle partite analizzate diventano enigmi. Vale la mossa di
+  Stockfish o un'altra altrettanto buona.
+
+La raccolta si rifà così:
+
+```bash
+g++ -O2 -std=c++17 -o matto scripts/enigmi/matto.cpp
+node --experimental-strip-types scripts/enigmi/genera.mjs 600 grezzi.jsonl ./matto
+node --experimental-strip-types scripts/enigmi/scegli.mjs grezzi.jsonl
+```
 
 ## Dopo la partita
 
@@ -35,11 +114,12 @@ apparecchiarne uno vostro.
   giudicata dal calo della probabilità di vittoria di chi l'ha giocata, con le soglie di
   Lichess (imprecisione, errore, svista), il grafico della partita e la precisione dei due
   giocatori. I matti contano come vittoria certa e le posizioni finali le giudica la
-  scacchiera, senza motore.
+  scacchiera, senza motore. Su ogni mossa imprecisa una **freccia mostra quella giusta**; una
+  barra segue la probabilità di vittoria e le frecce della tastiera scorrono la partita.
 - **Punteggio Elo personale** con fattore K che si stabilizza con l'esperienza, la sua
   curva nel tempo, il picco, le serie di vittorie e i giorni passati al tavolo.
-- **Aperture riconosciute** e contate, **42 traguardi** (dal primo arrocco al matto di
-  cavallo, dalla miniatura alla maratona da ottanta mosse) e una **classifica comune**.
+- **Aperture riconosciute** e contate, **51 traguardi** (dal primo arrocco al matto di
+  cavallo, dalla maratona da ottanta mosse ai cento enigmi) e una **classifica comune**.
 
 ![L'analisi della «partita dell'Opera» di Morphy (1858): la combinazione finale senza macchie, le sviste del Nero segnate](docs/img/analisi.jpg)
 
@@ -115,7 +195,8 @@ solo l'interfaccia. Sette schede:
 <img src="docs/img/telefono.png" alt="Tavolino sul telefono" width="292">
 
 La scacchiera occupa tutta la larghezza e si muove trascinando o toccando; la navigazione
-scende in una barra in basso.
+scende in una barra in basso con tavolo, aperture, enigmi e archivio, e il resto sotto
+«Altro».
 
 ## App per Android
 
@@ -184,19 +265,21 @@ Qualche dettaglio:
 - **Migrazioni** SQL in `migrations/`, applicate in ordine: da sole all'avvio con
   PGlite, con `npm run db:migrate` su Postgres.
 - **Stato per il monitoraggio**: `GET /tavolino/api/stato` restituisce in JSON giocatori,
-  collegati, partite, accessi e regolazioni, ma solo alle richieste fatte dalla macchina
+  collegati, partite, allenamento, accessi e regolazioni, ma solo alle richieste fatte dalla macchina
   stessa (senza `X-Forwarded-For`); da fuori risponde 404. Da noi lo legge il bot
   Telegram del server.
 
 ```
 src/
-  routes/            pagine (tavolo, archivio, partita, crescita, classifica, admin, login)
+  routes/            pagine (tavolo, aperture, enigmi, archivio, partita, crescita, classifica, admin, login)
     api/             Better Auth e stato per il monitoraggio
   components/chess/  scacchiera, pezzi, texture, schermata di gioco
-  lib/chess/         dominio: temi, livelli, Elo, traguardi, analisi, motore
-  lib/server/        funzioni server: partite, pannello, regolazioni, ospiti, account iniziali
+  lib/chess/         dominio: temi, livelli, scelta delle mosse, aperture, enigmi, Elo, analisi, motore
+  lib/server/        funzioni server: partite, allenamento, pannello, regolazioni, ospiti, account iniziali
   lib/auth/          Better Auth, middleware, sessione nel browser
 migrations/          schema SQL
+scripts/motore/      torneo che misura i livelli, controllo delle aperture
+scripts/enigmi/      generatore di enigmi e risolutore di matti
 deploy/              servizio systemd, proxy Apache, script di pubblicazione
 android/             app per Android (Trusted Web Activity con Bubblewrap)
 public/engines/      Stockfish in WebAssembly
@@ -273,6 +356,11 @@ Sono scritti per Balthasar, ma si adattano cambiando host e cartelle.
   complicata valuta meno a fondo del motore completo. Le mosse che coincidono con quella
   consigliata non vengono mai penalizzate, quindi il rumore non sporca giudizi e
   precisione, ma il grafico può essere un po' più prudente del vero.
+- **I punteggi dei livelli sono indicativi**: vengono da partite fra motori, e contro una
+  persona lo stesso livello può sembrare più forte o più debole. Le partite giocate prima
+  della versione 1.2.0 sono state valutate con i livelli vecchi.
+- **Le frecce della mossa migliore** mancano nelle analisi salvate prima della 1.2.0: basta
+  ricalcolarle.
 - **Le analisi fatte prima della versione 1.0.1** usavano una formula sbagliata: basta
   premere «Ricalcola con Stockfish» per aggiornarle.
 - **Le partite a distanza** si aggiornano interrogando il server ogni poco più di un

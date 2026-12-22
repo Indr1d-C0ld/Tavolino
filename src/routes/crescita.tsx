@@ -81,6 +81,11 @@ function Growth() {
             Casa {snap.localGames} · online {snap.onlineGames}
           </p>
           <p className="text-sm text-muted">
+            Enigmi {snap.puzzlesSolved} risolti
+            {snap.puzzlesSolved ? ` · picco ${snap.puzzlePeak}` : ""} · Aperture{" "}
+            {snap.openingsLearned} imparate
+          </p>
+          <p className="text-sm text-muted">
             Bullet {snap.bullet} · Blitz {snap.blitz} · Rapid {snap.rapid} · Classica {snap.classical}
           </p>
         </Panel>

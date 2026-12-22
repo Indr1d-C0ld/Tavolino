@@ -277,6 +277,9 @@ export const adminUserAction = createServerFn({ method: "POST" })
           await sql`delete from rating_points where user_id = ${userId}`;
           await sql`delete from achievements where user_id = ${userId}`;
           await sql`delete from presence where user_id = ${userId}`;
+          await sql`delete from opening_progress where user_id = ${userId}`;
+          await sql`delete from puzzle_attempts where user_id = ${userId}`;
+          await sql`delete from puzzle_profile where user_id = ${userId}`;
           await logAdmin(context.userId, "eliminazione", label);
           break;
         default:
@@ -535,6 +538,7 @@ export type AdminStats = {
   analyzed: number;
   avgAccuracy: number | null;
   avgMoves: number | null;
+  training: { solved: number; failed: number; players: number; lines: number; runs: number };
 };
 
 export const adminStats = createServerFn({ method: "GET" })
@@ -571,9 +575,20 @@ export const adminStats = createServerFn({ method: "GET" })
           nullif((accuracy_white is not null)::int + (accuracy_black is not null)::int, 0)) as acc,
         avg(move_count) filter (where status = 'finished') as moves
       from games`;
+    const [pz] = await sql<Row>`select coalesce(sum(solved), 0) as solved,
+        coalesce(sum(failed), 0) as failed, count(*) as players from puzzle_profile`;
+    const [op] = await sql<Row>`select count(distinct line_id) filter (where best_errors = 0) as lines,
+        coalesce(sum(runs), 0) as runs from opening_progress`;
     return {
       ok: true,
       data: {
+        training: {
+          solved: num(pz?.solved),
+          failed: num(pz?.failed),
+          players: num(pz?.players),
+          lines: num(op?.lines),
+          runs: num(op?.runs),
+        },
         modes: count(modes),
         buckets: count(buckets),
         results: count(results),

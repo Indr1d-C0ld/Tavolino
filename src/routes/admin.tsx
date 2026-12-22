@@ -968,6 +968,8 @@ function Stats() {
         <Tile label="Partite analizzate" value={s.analyzed} />
         <Tile label="Accuratezza media" value={s.avgAccuracy == null ? "—" : `${s.avgAccuracy}%`} />
         <Tile label="Mosse per partita" value={s.avgMoves ?? "—"} />
+        <Tile label="Enigmi risolti" value={s.training.solved} />
+        <Tile label="Aperture imparate" value={s.training.lines} />
       </div>
       <div className="grid gap-4 lg:grid-cols-2">
         <Section title="Tipo di partita">

@@ -11,9 +11,11 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AdminRouteImport } from './routes/admin'
+import { Route as ApertureRouteImport } from './routes/aperture'
 import { Route as ArchivioRouteImport } from './routes/archivio'
 import { Route as ClassificaRouteImport } from './routes/classifica'
 import { Route as CrescitaRouteImport } from './routes/crescita'
+import { Route as EnigmiRouteImport } from './routes/enigmi'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as ApiStatoRouteImport } from './routes/api/stato'
 import { Route as PartitaIdRouteImport } from './routes/partita.$id'
@@ -29,6 +31,11 @@ const AdminRoute = AdminRouteImport.update({
   path: '/admin',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApertureRoute = ApertureRouteImport.update({
+  id: '/aperture',
+  path: '/aperture',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ArchivioRoute = ArchivioRouteImport.update({
   id: '/archivio',
   path: '/archivio',
@@ -42,6 +49,11 @@ const ClassificaRoute = ClassificaRouteImport.update({
 const CrescitaRoute = CrescitaRouteImport.update({
   id: '/crescita',
   path: '/crescita',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const EnigmiRoute = EnigmiRouteImport.update({
+  id: '/enigmi',
+  path: '/enigmi',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LoginRoute = LoginRouteImport.update({
@@ -68,9 +80,11 @@ const ApiAuthSplatRoute = ApiAuthSplatRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/admin': typeof AdminRoute
+  '/aperture': typeof ApertureRoute
   '/archivio': typeof ArchivioRoute
   '/classifica': typeof ClassificaRoute
   '/crescita': typeof CrescitaRoute
+  '/enigmi': typeof EnigmiRoute
   '/login': typeof LoginRoute
   '/api/stato': typeof ApiStatoRoute
   '/partita/$id': typeof PartitaIdRoute
@@ -79,9 +93,11 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/admin': typeof AdminRoute
+  '/aperture': typeof ApertureRoute
   '/archivio': typeof ArchivioRoute
   '/classifica': typeof ClassificaRoute
   '/crescita': typeof CrescitaRoute
+  '/enigmi': typeof EnigmiRoute
   '/login': typeof LoginRoute
   '/api/stato': typeof ApiStatoRoute
   '/partita/$id': typeof PartitaIdRoute
@@ -91,9 +107,11 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/admin': typeof AdminRoute
+  '/aperture': typeof ApertureRoute
   '/archivio': typeof ArchivioRoute
   '/classifica': typeof ClassificaRoute
   '/crescita': typeof CrescitaRoute
+  '/enigmi': typeof EnigmiRoute
   '/login': typeof LoginRoute
   '/api/stato': typeof ApiStatoRoute
   '/partita/$id': typeof PartitaIdRoute
@@ -104,9 +122,11 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/admin'
+    | '/aperture'
     | '/archivio'
     | '/classifica'
     | '/crescita'
+    | '/enigmi'
     | '/login'
     | '/api/stato'
     | '/partita/$id'
@@ -115,9 +135,11 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/admin'
+    | '/aperture'
     | '/archivio'
     | '/classifica'
     | '/crescita'
+    | '/enigmi'
     | '/login'
     | '/api/stato'
     | '/partita/$id'
@@ -126,9 +148,11 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/admin'
+    | '/aperture'
     | '/archivio'
     | '/classifica'
     | '/crescita'
+    | '/enigmi'
     | '/login'
     | '/api/stato'
     | '/partita/$id'
@@ -138,9 +162,11 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AdminRoute: typeof AdminRoute
+  ApertureRoute: typeof ApertureRoute
   ArchivioRoute: typeof ArchivioRoute
   ClassificaRoute: typeof ClassificaRoute
   CrescitaRoute: typeof CrescitaRoute
+  EnigmiRoute: typeof EnigmiRoute
   LoginRoute: typeof LoginRoute
   ApiStatoRoute: typeof ApiStatoRoute
   PartitaIdRoute: typeof PartitaIdRoute
@@ -163,6 +189,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/aperture': {
+      id: '/aperture'
+      path: '/aperture'
+      fullPath: '/aperture'
+      preLoaderRoute: typeof ApertureRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/archivio': {
       id: '/archivio'
       path: '/archivio'
@@ -182,6 +215,13 @@ declare module '@tanstack/react-router' {
       path: '/crescita'
       fullPath: '/crescita'
       preLoaderRoute: typeof CrescitaRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/enigmi': {
+      id: '/enigmi'
+      path: '/enigmi'
+      fullPath: '/enigmi'
+      preLoaderRoute: typeof EnigmiRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/login': {
@@ -218,9 +258,11 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AdminRoute: AdminRoute,
+  ApertureRoute: ApertureRoute,
   ArchivioRoute: ArchivioRoute,
   ClassificaRoute: ClassificaRoute,
   CrescitaRoute: CrescitaRoute,
+  EnigmiRoute: EnigmiRoute,
   LoginRoute: LoginRoute,
   ApiStatoRoute: ApiStatoRoute,
   PartitaIdRoute: PartitaIdRoute,

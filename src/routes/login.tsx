@@ -1,4 +1,6 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { Chess } from "chess.js";
+import { Board } from "@/components/chess/board";
 import { createFileRoute, Navigate } from "@tanstack/react-router";
 import { BASE, authClient, signInAsGuest } from "@/lib/auth/client";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
@@ -124,7 +126,8 @@ function Login() {
   }
 
   return (
-    <main className="grid min-h-dvh place-items-center bg-bg px-4 py-10 text-fg">
+    <main className="mx-auto grid min-h-dvh max-w-6xl items-center justify-items-center gap-10 px-4 py-10 text-fg lg:grid-cols-[1.1fr_1fr]">
+      <Showcase />
       <Panel className="w-full max-w-md space-y-5 p-6">
         <div>
           <p className="font-display text-4xl">Tavolino</p>
@@ -258,5 +261,49 @@ function Login() {
         </div>
       </Panel>
     </main>
+  );
+}
+
+// Morphy contro il duca di Brunswick e il conte Isouard, Opera di Parigi, 1858.
+const OPERA =
+  "e4 e5 Nf3 d6 d4 Bg4 dxe5 Bxf3 Qxf3 dxe5 Bc4 Nf6 Qb3 Qe7 Nc3 c6 Bg5 b5 Nxb5 cxb5 Bxb5+ Nbd7 O-O-O Rd8 Rxd7 Rxd7 Rd1 Qe6 Bxd7+ Nxd7 Qb8+ Nxb8 Rd8#";
+
+/** Accanto all'accesso, sugli schermi larghi: una partita celebre che si gioca da sola. */
+function Showcase() {
+  const moves = useMemo(() => {
+    const chess = new Chess();
+    return OPERA.split(" ").map((san) => chess.move(san));
+  }, []);
+  // Si parte da metà partita: è lì che comincia lo spettacolo.
+  const [ply, setPly] = useState(16);
+  useEffect(() => {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setPly(moves.length);
+      return;
+    }
+    const t = window.setTimeout(
+      () => setPly((p) => (p >= moves.length ? 16 : p + 1)),
+      ply >= moves.length ? 6000 : 1500,
+    );
+    return () => window.clearTimeout(t);
+  }, [ply, moves.length]);
+  const last = moves[ply - 1];
+  return (
+    <figure className="hidden w-full max-w-lg lg:block" aria-hidden="true">
+      <Board
+        fen={last.after}
+        orientation="white"
+        themeId="intarsio"
+        pieceSet="legno"
+        coords
+        dots={false}
+        lastMove={last}
+        movable={false}
+        onMove={() => undefined}
+      />
+      <figcaption className="mt-4 text-center text-sm text-muted">
+        Morphy all'Opera di Parigi, 1858
+      </figcaption>
+    </figure>
   );
 }

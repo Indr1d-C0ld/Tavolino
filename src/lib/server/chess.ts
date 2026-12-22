@@ -4,12 +4,22 @@ import { getSql, type Sql } from "@/lib/db";
 import { authMiddleware } from "@/lib/auth/middleware";
 import { readSettings } from "./settings";
 import {
+  asJson,
+  ensureProfile,
+  iso,
+  loadSnap,
+  num,
+  numOrNull,
+  str,
+  syncAchievements,
+  type Row,
+} from "./profile";
+import {
   ACHIEVEMENTS,
   START_FEN,
   bucketOf,
   buildPgn,
   detectOpening,
-  earnedCodes,
   factsOf,
   levelById,
   outcomeOf,
@@ -30,7 +40,6 @@ import {
   type PlyNote,
   type Prefs,
   type Result,
-  type Snap,
   type StoredMove,
 } from "@/lib/chess/domain";
 
@@ -92,38 +101,6 @@ export type MeDTO = {
   unlocked: string[];
 };
 
-type Row = Record<string, unknown>;
-
-function num(v: unknown, d: number | null = 0): number {
-  if (v == null || v === "") return d ?? 0;
-  const n = typeof v === "number" ? v : Number(v);
-  return Number.isFinite(n) ? n : (d ?? 0);
-}
-function numOrNull(v: unknown): number | null {
-  if (v == null || v === "") return null;
-  const n = typeof v === "number" ? v : Number(v);
-  return Number.isFinite(n) ? n : null;
-}
-function str(v: unknown): string | null {
-  if (v == null) return null;
-  return String(v);
-}
-function iso(v: unknown): string | null {
-  if (v == null) return null;
-  if (v instanceof Date) return v.toISOString();
-  return String(v);
-}
-function asJson<T>(v: unknown, fallback: T): T {
-  if (v == null) return fallback;
-  if (typeof v === "string") {
-    try {
-      return JSON.parse(v) as T;
-    } catch {
-      return fallback;
-    }
-  }
-  return v as T;
-}
 function asMoves(v: unknown): StoredMove[] {
   const parsed = asJson<unknown>(v, []);
   return Array.isArray(parsed) ? (parsed as StoredMove[]) : [];
@@ -185,22 +162,6 @@ function involved(row: Row, uid: string): boolean {
   return row.owner_id === uid || row.white_user_id === uid || row.black_user_id === uid;
 }
 
-async function ensureProfile(sql: Sql, uid: string): Promise<Row> {
-  const found = await sql<Row>`select * from profiles where user_id = ${uid}`;
-  if (found[0]) return found[0];
-  const users = await sql<Row>`select name from "user" where id = ${uid}`;
-  const name =
-    String(users[0]?.name || "Giocatore")
-      .trim()
-      .slice(0, 32) || "Giocatore";
-  const board = (await readSettings()).defaultBoard;
-  await sql`insert into profiles (user_id, display_name, prefs) values (${uid}, ${name}, ${JSON.stringify({ board })}::jsonb) on conflict (user_id) do nothing`;
-  await sql`insert into rating_points (user_id, rating, delta)
-    select ${uid}, 1200, 0 where not exists (select 1 from rating_points where user_id = ${uid})`;
-  const again = await sql<Row>`select * from profiles where user_id = ${uid}`;
-  return again[0];
-}
-
 function meFrom(row: Row, unlocked: string[]): MeDTO {
   return {
     userId: String(row.user_id),
@@ -214,123 +175,6 @@ function meFrom(row: Row, unlocked: string[]): MeDTO {
     prefs: sanitizePrefs(asJson(row.prefs, {})),
     unlocked,
   };
-}
-
-const SNAP_SQL = `with me as (select $1::text as uid)
-select
-  count(*) filter (where g.status = 'finished' and g.mode <> 'import') as games,
-  count(*) filter (where g.status = 'finished' and g.rated and ((g.white_user_id = me.uid and g.result = '1-0') or (g.black_user_id = me.uid and g.result = '0-1'))) as wins,
-  count(*) filter (where g.status = 'finished' and g.rated and ((g.white_user_id = me.uid and g.result = '0-1') or (g.black_user_id = me.uid and g.result = '1-0'))) as losses,
-  count(*) filter (where g.status = 'finished' and g.rated and g.result = '1/2-1/2' and (g.white_user_id = me.uid or g.black_user_id = me.uid)) as draws,
-  count(*) filter (where g.status = 'finished' and g.rated and g.white_user_id = me.uid and g.result = '1-0') as wins_white,
-  count(*) filter (where g.status = 'finished' and g.rated and g.black_user_id = me.uid and g.result = '0-1') as wins_black,
-  count(*) filter (where g.status = 'finished' and g.rated and g.white_user_id = me.uid) as games_white,
-  count(*) filter (where g.status = 'finished' and g.rated and g.black_user_id = me.uid) as games_black,
-  count(*) filter (where g.mode = 'engine' and g.status = 'finished' and ((g.white_user_id = me.uid and g.result = '1-0') or (g.black_user_id = me.uid and g.result = '0-1'))) as engine_wins,
-  max(g.engine_level) filter (where g.mode = 'engine' and ((g.white_user_id = me.uid and g.result = '1-0') or (g.black_user_id = me.uid and g.result = '0-1'))) as max_engine,
-  count(*) filter (where g.mode = 'engine' and g.result = '1/2-1/2' and g.engine_level >= 6 and (g.white_user_id = me.uid or g.black_user_id = me.uid)) as draws_strong,
-  count(*) filter (where g.mode = 'local' and g.status = 'finished' and g.owner_id = me.uid) as local_games,
-  count(*) filter (where g.mode = 'online' and g.status = 'finished' and (g.white_user_id = me.uid or g.black_user_id = me.uid)) as online_games,
-  count(*) filter (where g.mode = 'import' and g.owner_id = me.uid) as imports,
-  count(*) filter (where g.analysis is not null and (g.white_user_id = me.uid or g.black_user_id = me.uid or g.owner_id = me.uid)) as analyzed,
-  max(case
-    when g.white_user_id = me.uid then g.accuracy_white
-    when g.black_user_id = me.uid then g.accuracy_black
-    when g.owner_id = me.uid and g.mode in ('local', 'import') then greatest(g.accuracy_white, g.accuracy_black)
-  end) as best_accuracy,
-  count(*) filter (where g.analysis is not null and g.move_count >= 15 and (
-    (g.white_user_id = me.uid and coalesce(g.blunders_white, 0) = 0) or
-    (g.black_user_id = me.uid and coalesce(g.blunders_black, 0) = 0) or
-    (g.mode = 'local' and g.owner_id = me.uid and coalesce(g.blunders_white, 0) + coalesce(g.blunders_black, 0) = 0)
-  )) as clean_games,
-  count(*) filter (where (g.white_user_id = me.uid and g.accuracy_white >= 90) or (g.black_user_id = me.uid and g.accuracy_black >= 90)) as sharp_games,
-  count(*) filter (where (g.white_user_id = me.uid and g.accuracy_white >= 97) or (g.black_user_id = me.uid and g.accuracy_black >= 97)) as perfect_games,
-  coalesce(sum(g.promo) filter (where g.mode <> 'import' and (g.white_user_id = me.uid or g.black_user_id = me.uid or (g.mode = 'local' and g.owner_id = me.uid))), 0) as promotions,
-  coalesce(sum(g.underpromo) filter (where g.mode <> 'import' and (g.white_user_id = me.uid or g.black_user_id = me.uid or (g.mode = 'local' and g.owner_id = me.uid))), 0) as underpromotions,
-  coalesce(sum(g.ep) filter (where g.mode <> 'import' and (g.white_user_id = me.uid or g.black_user_id = me.uid or (g.mode = 'local' and g.owner_id = me.uid))), 0) as en_passants,
-  coalesce(sum(g.castles) filter (where g.mode <> 'import' and (g.white_user_id = me.uid or g.black_user_id = me.uid or (g.mode = 'local' and g.owner_id = me.uid))), 0) as castles,
-  count(*) filter (where g.mate_piece = 'p' and ((g.white_user_id = me.uid and g.result = '1-0') or (g.black_user_id = me.uid and g.result = '0-1') or (g.mode = 'local' and g.owner_id = me.uid))) as pawn_mates,
-  count(*) filter (where g.mate_piece = 'n' and ((g.white_user_id = me.uid and g.result = '1-0') or (g.black_user_id = me.uid and g.result = '0-1') or (g.mode = 'local' and g.owner_id = me.uid))) as knight_mates,
-  count(*) filter (where g.mate_piece = 'b' and ((g.white_user_id = me.uid and g.result = '1-0') or (g.black_user_id = me.uid and g.result = '0-1') or (g.mode = 'local' and g.owner_id = me.uid))) as bishop_mates,
-  count(*) filter (where g.mate_piece = 'r' and ((g.white_user_id = me.uid and g.result = '1-0') or (g.black_user_id = me.uid and g.result = '0-1') or (g.mode = 'local' and g.owner_id = me.uid))) as rook_mates,
-  count(*) filter (where g.mate_piece = 'q' and ((g.white_user_id = me.uid and g.result = '1-0') or (g.black_user_id = me.uid and g.result = '0-1') or (g.mode = 'local' and g.owner_id = me.uid))) as queen_mates,
-  count(*) filter (where g.mate_piece is not null and ((g.white_user_id = me.uid and g.result = '1-0') or (g.black_user_id = me.uid and g.result = '0-1') or (g.mode = 'local' and g.owner_id = me.uid))) as mates,
-  count(*) filter (where g.rated and g.status = 'finished' and g.move_count <= 20 and ((g.white_user_id = me.uid and g.result = '1-0') or (g.black_user_id = me.uid and g.result = '0-1'))) as short_wins,
-  count(*) filter (where g.status = 'finished' and g.move_count >= 80 and g.mode <> 'import' and (g.white_user_id = me.uid or g.black_user_id = me.uid or (g.mode = 'local' and g.owner_id = me.uid))) as long_games,
-  count(*) filter (where g.status = 'finished' and g.time_bucket = 'bullet' and g.mode <> 'import' and (g.white_user_id = me.uid or g.black_user_id = me.uid or g.owner_id = me.uid)) as bullet,
-  count(*) filter (where g.status = 'finished' and g.time_bucket = 'blitz' and g.mode <> 'import' and (g.white_user_id = me.uid or g.black_user_id = me.uid or g.owner_id = me.uid)) as blitz,
-  count(*) filter (where g.status = 'finished' and g.time_bucket = 'rapid' and g.mode <> 'import' and (g.white_user_id = me.uid or g.black_user_id = me.uid or g.owner_id = me.uid)) as rapid,
-  count(*) filter (where g.status = 'finished' and g.time_bucket = 'classical' and g.mode <> 'import' and (g.white_user_id = me.uid or g.black_user_id = me.uid or g.owner_id = me.uid)) as classical,
-  count(*) filter (where g.status = 'finished' and g.finished_hour is not null and (g.finished_hour >= 22 or g.finished_hour < 5) and g.mode <> 'import' and (g.white_user_id = me.uid or g.black_user_id = me.uid or g.owner_id = me.uid)) as night,
-  count(*) filter (where g.status = 'finished' and g.finished_hour >= 5 and g.finished_hour <= 8 and g.mode <> 'import' and (g.white_user_id = me.uid or g.black_user_id = me.uid or g.owner_id = me.uid)) as morning
-from games g, me
-where g.white_user_id = me.uid or g.black_user_id = me.uid or (g.owner_id = me.uid and g.mode in ('local', 'import'))`;
-
-async function loadSnap(
-  sql: Sql,
-  uid: string,
-  peak: number,
-  playDays: number,
-  bestStreak: number,
-): Promise<Snap> {
-  const rows = await sql.query<Row>(SNAP_SQL, [uid]);
-  const r = rows[0] ?? {};
-  return {
-    games: num(r.games),
-    wins: num(r.wins),
-    losses: num(r.losses),
-    draws: num(r.draws),
-    winsWhite: num(r.wins_white),
-    winsBlack: num(r.wins_black),
-    gamesWhite: num(r.games_white),
-    gamesBlack: num(r.games_black),
-    engineWins: num(r.engine_wins),
-    maxEngineBeaten: num(r.max_engine),
-    drawsVsStrong: num(r.draws_strong),
-    localGames: num(r.local_games),
-    onlineGames: num(r.online_games),
-    imports: num(r.imports),
-    analyzed: num(r.analyzed),
-    bestAccuracy: num(r.best_accuracy),
-    cleanGames: num(r.clean_games),
-    sharpGames: num(r.sharp_games),
-    perfectGames: num(r.perfect_games),
-    promotions: num(r.promotions),
-    underpromotions: num(r.underpromotions),
-    enPassants: num(r.en_passants),
-    castles: num(r.castles),
-    pawnMates: num(r.pawn_mates),
-    knightMates: num(r.knight_mates),
-    bishopMates: num(r.bishop_mates),
-    rookMates: num(r.rook_mates),
-    queenMates: num(r.queen_mates),
-    mates: num(r.mates),
-    shortWins: num(r.short_wins),
-    longGames: num(r.long_games),
-    bullet: num(r.bullet),
-    blitz: num(r.blitz),
-    rapid: num(r.rapid),
-    classical: num(r.classical),
-    night: num(r.night),
-    morning: num(r.morning),
-    peak,
-    playDays,
-    bestStreak,
-  };
-}
-
-async function syncAchievements(sql: Sql, uid: string) {
-  const profile = await ensureProfile(sql, uid);
-  const snap = await loadSnap(
-    sql,
-    uid,
-    num(profile.peak_rating, 1200),
-    num(profile.play_days),
-    num(profile.best_streak),
-  );
-  for (const code of earnedCodes(snap)) {
-    await sql`insert into achievements (user_id, code) values (${uid}, ${code}) on conflict do nothing`;
-  }
 }
 
 async function touchDay(sql: Sql, uid: string, playedOn: string | null) {
@@ -583,10 +427,12 @@ export const getLeaderboard = createServerFn({ method: "GET" })
     await ensureProfile(sql, context.userId);
     const showGuests = (await readSettings()).guestsInLeaderboard;
     const rows = await sql<Row>`select p.user_id, p.display_name, p.rating, p.rd, p.peak_rating,
+      max(z.rating) as puzzles,
       count(g.id) filter (where g.rated and g.status = 'finished') as games,
       count(g.id) filter (where g.rated and g.status = 'finished' and ((g.white_user_id = p.user_id and g.result = '1-0') or (g.black_user_id = p.user_id and g.result = '0-1'))) as wins
       from profiles p
       left join "user" u on u.id = p.user_id
+      left join puzzle_profile z on z.user_id = p.user_id
       left join games g on g.white_user_id = p.user_id or g.black_user_id = p.user_id
       where ${showGuests} or not coalesce(u."isAnonymous", false)
       group by p.user_id, p.display_name, p.rating, p.rd, p.peak_rating
@@ -601,6 +447,7 @@ export const getLeaderboard = createServerFn({ method: "GET" })
       peak: num(r.peak_rating, 1200),
       games: num(r.games),
       wins: num(r.wins),
+      puzzles: numOrNull(r.puzzles),
       you: r.user_id === context.userId,
     }));
     return { ok: true as const, data: board };
@@ -752,7 +599,8 @@ export const createGame = createServerFn({ method: "POST" })
         blackId = context.userId;
       }
     }
-    const rated = data.mode === "local" ? false : Boolean(data.rated);
+    // Valutata solo dalla posizione iniziale: con una FEN già vinta il punteggio non vorrebbe dire niente.
+    const rated = data.mode !== "local" && fen === START_FEN && Boolean(data.rated);
     const bucket = bucketOf(initialMs, incrementMs);
     const rating = num(profile.rating, 1200);
     const rows = await sql<Row>`insert into games (
@@ -1035,7 +883,11 @@ export const undoMove = createServerFn({ method: "POST" })
       clockAt: numOrNull(row.clock_at_ms),
     };
     const saved = await writePosition(sql, row, next, clocks, null);
-    return { ok: true, data: mapGame(saved.row) };
+    if (!saved.row.rated) return { ok: true, data: mapGame(saved.row) };
+    // Ritirare è permesso, ma la partita smette di contare per il punteggio.
+    const plain =
+      await sql<Row>`update games set rated = false where id = ${num(row.id)} returning *`;
+    return { ok: true, data: mapGame(plain[0] ?? saved.row) };
   });
 
 export const saveAnalysis = createServerFn({ method: "POST" })
@@ -1062,6 +914,9 @@ export const saveAnalysis = createServerFn({ method: "POST" })
             : Math.max(-1000, Math.min(1000, Math.round(Number(p.cp)))),
         ...(p.drop != null && Number.isFinite(drop)
           ? { drop: Math.round(Math.max(0, Math.min(100, drop)) * 10) / 10 }
+          : {}),
+        ...(/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(String(p.bestUci ?? ""))
+          ? { bestUci: String(p.bestUci) }
           : {}),
       };
     });

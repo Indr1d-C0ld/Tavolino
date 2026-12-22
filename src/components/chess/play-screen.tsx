@@ -2,22 +2,26 @@ import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Chess } from "chess.js";
-import { Board } from "./board";
+import { Board, type Arrow } from "./board";
+import { MoveList, StepButtons } from "./move-list";
 import { PieceDefs, PieceSvg } from "./pieces";
 import { frameTexture, squareTexture } from "./textures";
-import { Btn, Field, Panel, TextInput } from "@/components/ui";
+import { Btn, Field, FieldGroup, Panel, TextInput } from "@/components/ui";
 import { engine, whiteEval, type EngineState } from "@/lib/chess/engine";
 import { playWood } from "@/lib/chess/sound";
 import {
   BOARD_THEMES,
   LEVELS,
+  START_FEN,
   PIECE_SETS,
   TIME_PRESETS,
   bucketLabel,
+  bucketOf,
   clockLabel,
   formatClock,
   levelById,
   localStamp,
+  playUci,
   resultLabel,
   themeById,
   turnOf,
@@ -61,7 +65,15 @@ function clocksOf(
   };
 }
 
-export function PlayScreen({ resumeId, room }: { resumeId?: string; room?: string }) {
+export function PlayScreen({
+  resumeId,
+  room,
+  startFen,
+}: {
+  resumeId?: string;
+  room?: string;
+  startFen?: string;
+}) {
   const qc = useQueryClient();
   const me = useQuery({
     queryKey: ["me"],
@@ -86,15 +98,17 @@ export function PlayScreen({ resumeId, room }: { resumeId?: string; room?: strin
   const joined = useRef(false);
 
   const [mode, setMode] = useState<"engine" | "local" | "online">("engine");
-  const [color, setColor] = useState<"white" | "black" | "random">("white");
+  const [color, setColor] = useState<"white" | "black" | "random">(
+    startFen && turnOf(startFen) === "b" ? "black" : "white",
+  );
   const [preset, setPreset] = useState("none");
   const [customMin, setCustomMin] = useState(10);
   const [customInc, setCustomInc] = useState(0);
   const [useCustom, setUseCustom] = useState(false);
-  const [level, setLevel] = useState(3);
+  const [chosenLevel, setLevel] = useState<number | null>(null);
   const [rated, setRated] = useState(true);
   const [guest, setGuest] = useState("Ospite");
-  const [fen, setFen] = useState("");
+  const [fen, setFen] = useState(startFen ?? "");
   const [code, setCode] = useState(room ?? "");
   const [copied, setCopied] = useState(false);
 
@@ -105,6 +119,26 @@ export function PlayScreen({ resumeId, room }: { resumeId?: string; room?: strin
     dots: true,
     sound: true,
   };
+
+  // Finché non si sceglie, l'avversario proposto è quello più vicino al proprio punteggio.
+  const level =
+    chosenLevel ??
+    [...LEVELS].sort(
+      (a, b) =>
+        Math.abs(a.rating - (me.data?.rating ?? 1200)) -
+        Math.abs(b.rating - (me.data?.rating ?? 1200)),
+    )[0].level;
+
+  /** Mossa appena giocata, mostrata subito mentre il server la registra. */
+  const [ahead, setAhead] = useState<{
+    count: number;
+    fen: string;
+    last: { from: string; to: string };
+  } | null>(null);
+  /** Semimossa che si sta riguardando; null = la posizione attuale. */
+  const [look, setLook] = useState<number | null>(null);
+  const [hint, setHint] = useState<Arrow | null>(null);
+  const [hinting, setHinting] = useState(false);
 
   const gameQuery = useQuery({
     queryKey: ["live", id],
@@ -128,6 +162,9 @@ export function PlayScreen({ resumeId, room }: { resumeId?: string; room?: strin
   useEffect(() => {
     anchor.current = performance.now();
     flagged.current = false;
+    setAhead(null);
+    setLook(null);
+    setHint(null);
   }, [game?.id, game?.moveCount, game?.status]);
 
   useEffect(() => {
@@ -197,21 +234,25 @@ export function PlayScreen({ resumeId, room }: { resumeId?: string; room?: strin
     const levelSpec = levelById(game.engineLevel ?? 3);
     void (async () => {
       try {
-        const found = await engine.bestMove(game.fen, levelSpec);
+        const began = performance.now();
+        const found = await engine.playLevel(
+          game.fen,
+          levelSpec,
+          game.initialFen === START_FEN ? game.moves.map((m) => m.san) : null,
+        );
+        // Una risposta istantanea disorienta: senza fretta di orologio si aspetta un attimo.
+        const pause = game.initialMs == null || game.initialMs >= 300_000 ? 550 : 150;
+        await new Promise((r) => setTimeout(r, pause - (performance.now() - began)));
         if (cancel) return;
         setEngineLabel(
           found.kind === "stockfish"
-            ? "Stockfish 19"
+            ? found.book
+              ? "Stockfish 19 · dal repertorio"
+              : "Stockfish 19"
             : "Motore interno di riserva (Stockfish non è partito: ricarica la pagina)",
         );
-        const evalWhite = whiteEval(game.fen, found.info);
-        setLiveCp(evalWhite.cp);
-        let uci = found.uci;
-        if (levelSpec.slip > 0 && Math.random() < levelSpec.slip) {
-          const chess = new Chess(game.fen);
-          const options = chess.moves({ verbose: true });
-          if (options.length) uci = options[Math.floor(Math.random() * options.length)].lan;
-        }
+        setLiveCp(found.info ? whiteEval(game.fen, found.info).cp : null);
+        const uci = found.uci;
         if (!uci || uci === "0000" || cancel) return;
         const shown = clocksOf(game, performance.now(), anchor.current);
         const res = await pushMove({
@@ -290,6 +331,19 @@ export function PlayScreen({ resumeId, room }: { resumeId?: string; room?: strin
   });
 
   const move = useMutation({
+    onMutate: (uci: string) => {
+      if (!game) return;
+      const chess = new Chess(game.fen);
+      const m = playUci(chess, uci);
+      if (!m) return;
+      setHint(null);
+      setAhead({ count: game.moveCount, fen: m.after, last: { from: m.from, to: m.to } });
+      if (prefs.sound) playWood(m.isCapture() || m.isEnPassant());
+    },
+    onError: () => {
+      setAhead(null);
+      setError("Mossa non registrata: controlla la connessione e riprova.");
+    },
     mutationFn: async (uci: string) => {
       if (!game) throw new Error("Nessuna partita");
       const shown = clocksOf(game, performance.now(), anchor.current);
@@ -306,11 +360,12 @@ export function PlayScreen({ resumeId, room }: { resumeId?: string; room?: strin
     },
     onSuccess: (res) => {
       if (!game) return;
-      if (!res.ok) setError(res.error);
-      else {
+      if (!res.ok) {
+        setAhead(null);
+        setError(res.error);
+      } else {
         setError(null);
         qc.setQueryData(["live", game.id], res.data);
-        if (prefs.sound) playWood(res.data.moves.at(-1)?.san.includes("x") === true);
         if (res.data.status === "finished") {
           void qc.invalidateQueries({ queryKey: ["me"] });
           void qc.invalidateQueries({ queryKey: ["games"] });
@@ -348,7 +403,38 @@ export function PlayScreen({ resumeId, room }: { resumeId?: string; room?: strin
       (turn === "w" && game.whiteUserId === me.data.userId) ||
       (turn === "b" && game.blackUserId === me.data.userId)),
   );
-  const movable = Boolean(myTurn && !thinking && !move.isPending && game?.status === "playing");
+  const optimistic = ahead && game && ahead.count === game.moveCount ? ahead : null;
+  const past = game && look != null && look < game.moves.length ? look : null;
+  const movable = Boolean(
+    myTurn && !thinking && !optimistic && past == null && game?.status === "playing",
+  );
+  const shownFen = !game
+    ? validFen(fen)
+    : past != null
+      ? past === 0
+        ? game.initialFen
+        : game.moves[past - 1].fen
+      : (optimistic?.fen ?? game.fen);
+  const shownLast = !game
+    ? null
+    : past != null
+      ? (game.moves[past - 1] ?? null)
+      : (optimistic?.last ?? game.moves.at(-1) ?? null);
+  const taken = materialOf(shownFen);
+
+  async function askHint() {
+    if (!game || hinting) return;
+    setHinting(true);
+    try {
+      const found = await engine.bestMove(game.fen, { depth: 14, movetime: 1200 });
+      if (found.uci.length >= 4)
+        setHint({ from: found.uci.slice(0, 2), to: found.uci.slice(2, 4), tone: "hint" });
+    } catch {
+      /* posizione cambiata nel frattempo */
+    } finally {
+      setHinting(false);
+    }
+  }
 
   return (
     <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_22rem]">
@@ -356,6 +442,8 @@ export function PlayScreen({ resumeId, room }: { resumeId?: string; room?: strin
         {game ? (
           <ClockRow
             name={top === "w" ? game.whiteName : game.blackName}
+            taken={taken[top]}
+            pieceSet={prefs.pieces}
             ms={top === "w" ? shown.w : shown.b}
             active={game.status === "playing" && turn === top}
             you={
@@ -366,19 +454,22 @@ export function PlayScreen({ resumeId, room }: { resumeId?: string; room?: strin
           />
         ) : null}
         <Board
-          fen={game?.fen ?? "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"}
-          orientation={orientation}
+          fen={shownFen}
+          orientation={game ? orientation : color === "black" ? "black" : "white"}
           themeId={prefs.board}
           pieceSet={prefs.pieces}
           coords={prefs.coords}
           dots={prefs.dots && movable}
-          lastMove={game?.moves.at(-1) ?? null}
+          lastMove={shownLast}
+          arrows={hint && past == null ? [hint] : []}
           movable={movable}
           onMove={(from, to, promotion) => move.mutate(from + to + (promotion ?? ""))}
         />
         {game ? (
           <ClockRow
             name={bottom === "w" ? game.whiteName : game.blackName}
+            taken={taken[bottom]}
+            pieceSet={prefs.pieces}
             ms={bottom === "w" ? shown.w : shown.b}
             active={game.status === "playing" && turn === bottom}
             you={
@@ -397,7 +488,9 @@ export function PlayScreen({ resumeId, room }: { resumeId?: string; room?: strin
               : thinking
                 ? `${engineLabel} sta calcolando`
                 : engineLabel}
-            {liveCp != null ? ` · ${liveCp > 0 ? "+" : ""}${(liveCp / 100).toFixed(1)}` : ""}
+            {liveCp != null && !game.rated
+              ? ` · ${liveCp > 0 ? "+" : ""}${(liveCp / 100).toFixed(1)}`
+              : ""}
           </p>
         ) : null}
       </div>
@@ -420,6 +513,12 @@ export function PlayScreen({ resumeId, room }: { resumeId?: string; room?: strin
                 }
               })
             }
+            look={past}
+            onLook={(n) => setLook(n === game.moves.length ? null : n)}
+            onHint={
+              game.mode === "engine" && !game.rated && movable ? () => void askHint() : undefined
+            }
+            hinting={hinting}
             onFlip={() => setOrientation((o) => (o === "white" ? "black" : "white"))}
             onNew={() => {
               engine.stop();
@@ -509,13 +608,48 @@ export function PlayScreen({ resumeId, room }: { resumeId?: string; room?: strin
   );
 }
 
+/** La posizione scritta nel campo FEN, se sta in piedi; altrimenti quella di partenza. */
+function validFen(text: string): string {
+  const t = text.trim();
+  if (!t) return START_FEN;
+  try {
+    return new Chess(t).fen();
+  } catch {
+    return START_FEN;
+  }
+}
+
+const WORTH: Record<string, number> = { q: 9, r: 5, b: 3, n: 3, p: 1 };
+const FULL: Record<string, number> = { q: 1, r: 2, b: 2, n: 2, p: 8 };
+
+/** Pezzi catturati da ciascuno e vantaggio di materiale, letti dalla posizione. */
+function materialOf(fen: string) {
+  const count: Record<string, number> = {};
+  for (const ch of fen.split(" ")[0]) if (/[a-z]/i.test(ch)) count[ch] = (count[ch] ?? 0) + 1;
+  let white = 0;
+  const w: string[] = [];
+  const b: string[] = [];
+  for (const t of ["q", "r", "b", "n", "p"]) {
+    const nw = count[t.toUpperCase()] ?? 0;
+    const nb = count[t] ?? 0;
+    white += (nw - nb) * WORTH[t];
+    for (let i = nb; i < FULL[t]; i += 1) w.push(`b${t}`);
+    for (let i = nw; i < FULL[t]; i += 1) b.push(`w${t}`);
+  }
+  return { w: { codes: w, lead: white }, b: { codes: b, lead: -white } };
+}
+
 function ClockRow({
   name,
   ms,
   active,
   you,
+  taken,
+  pieceSet,
 }: {
   name: string;
+  taken: { codes: string[]; lead: number };
+  pieceSet: PieceSetId;
   ms: number | null;
   active: boolean;
   you: boolean;
@@ -525,9 +659,24 @@ function ClockRow({
     <div
       className={`my-2 flex items-center justify-between rounded-xl border px-3 py-2 ${active ? "border-primary bg-raised" : "border-line bg-surface"}`}
     >
-      <span className="truncate text-sm">
-        {name}
-        {you ? <span className="ml-2 text-xs text-muted">tu</span> : null}
+      <span className="min-w-0">
+        <span className="block truncate text-sm">
+          {name}
+          {you ? <span className="ml-2 text-xs text-muted">tu</span> : null}
+        </span>
+        <span className="flex h-5 items-center" aria-label="Pezzi catturati">
+          {taken.codes.map((code, i) => (
+            <span
+              key={i}
+              className={`size-5 ${i > 0 && taken.codes[i - 1] === code ? "-ml-2.5" : ""}`}
+            >
+              <PieceSvg code={code} set={pieceSet} />
+            </span>
+          ))}
+          {taken.lead > 0 ? (
+            <span className="ml-1 text-xs text-muted tabular-nums">+{taken.lead}</span>
+          ) : null}
+        </span>
       </span>
       <span className={`font-display text-lg tabular-nums ${low ? "text-bad" : "text-fg"}`}>
         {ms == null ? "∞" : formatClock(ms)}
@@ -549,6 +698,10 @@ function GamePanel({
   onNew,
   onCopy,
   copied,
+  look,
+  onLook,
+  onHint,
+  hinting,
 }: {
   game: GameDTO;
   error: string | null;
@@ -562,7 +715,13 @@ function GamePanel({
   onNew: () => void;
   onCopy: () => void;
   copied: boolean;
+  look: number | null;
+  onLook: (ply: number) => void;
+  onHint?: () => void;
+  hinting: boolean;
 }) {
+  const here = look ?? game.moves.length;
+  const offset = turnOf(game.initialFen) === "b" ? 1 : 0;
   const delta =
     game.whiteDelta != null || game.blackDelta != null
       ? [
@@ -608,21 +767,31 @@ function GamePanel({
       {game.drawOffer && game.status === "playing" ? (
         <p className="text-sm text-primary">Patta proposta.</p>
       ) : null}
-      <ol className="max-h-56 space-y-1 overflow-auto pr-1 text-sm">
-        {pairs(game.moves.map((m) => m.san)).map((pair, i) => (
-          <li key={i} className="grid grid-cols-[2rem_1fr_1fr] gap-2 tabular-nums">
-            <span className="text-muted">{i + 1}.</span>
-            <span>{pair[0]}</span>
-            <span>{pair[1] ?? ""}</span>
-          </li>
-        ))}
-        {!game.moves.length ? <li className="text-muted">Nessuna mossa.</li> : null}
-      </ol>
+      <MoveList
+        sans={game.moves.map((m) => m.san)}
+        offset={offset}
+        here={here}
+        onPick={onLook}
+        className="max-h-56"
+      />
+      {game.moves.length ? (
+        <StepButtons index={here} total={game.moves.length} onStep={onLook} />
+      ) : null}
+      {look != null && game.status === "playing" ? (
+        <p className="text-xs text-primary">
+          Stai riguardando una posizione passata: vai in fondo per continuare.
+        </p>
+      ) : null}
       {error ? <p className="text-sm text-bad">{error}</p> : null}
       <div className="grid grid-cols-2 gap-2">
         {game.status === "playing" && game.mode !== "online" ? (
           <Btn kind="ghost" onClick={onUndo} disabled={!game.moves.length || thinking}>
             Ritira
+          </Btn>
+        ) : null}
+        {onHint ? (
+          <Btn kind="ghost" onClick={onHint} disabled={hinting}>
+            {hinting ? "Ci penso…" : "Suggerimento"}
           </Btn>
         ) : null}
         {game.status === "playing" ? (
@@ -638,7 +807,7 @@ function GamePanel({
         ) : null}
         {game.status === "playing" ? (
           <Btn kind="ghost" onClick={onDraw}>
-            Patta
+            Proponi patta
           </Btn>
         ) : null}
         <Btn kind="ghost" onClick={onFlip}>
@@ -657,14 +826,13 @@ function GamePanel({
           Nuova
         </Btn>
       </div>
+      {game.rated && game.status === "playing" && game.mode === "engine" ? (
+        <p className="text-xs text-muted">
+          Partita valutata: se ritiri una mossa smette di contare per il punteggio.
+        </p>
+      ) : null}
     </div>
   );
-}
-
-function pairs(sans: string[]): [string, string | undefined][] {
-  const out: [string, string | undefined][] = [];
-  for (let i = 0; i < sans.length; i += 2) out.push([sans[i], sans[i + 1]]);
-  return out;
 }
 
 function Setup(props: {
@@ -711,13 +879,14 @@ function Setup(props: {
             key={id}
             type="button"
             onClick={() => props.setMode(id)}
+            aria-pressed={props.mode === id}
             className={`h-11 rounded-xl border text-sm ${props.mode === id ? "border-primary bg-primary text-primary-ink" : "border-line bg-raised text-fg"}`}
           >
             {label}
           </button>
         ))}
       </div>
-      <Field label="Colore">
+      <FieldGroup label="Colore">
         <div className="grid grid-cols-3 gap-2">
           {(
             [
@@ -730,14 +899,15 @@ function Setup(props: {
               key={id}
               type="button"
               onClick={() => props.setColor(id)}
+              aria-pressed={props.color === id}
               className={`h-11 rounded-xl border text-sm ${props.color === id ? "border-primary text-primary" : "border-line text-muted"}`}
             >
               {label}
             </button>
           ))}
         </div>
-      </Field>
-      <Field label="Tempo">
+      </FieldGroup>
+      <FieldGroup label="Tempo">
         <div className="flex flex-wrap gap-2">
           {TIME_PRESETS.map((p) => (
             <button
@@ -778,29 +948,36 @@ function Setup(props: {
           </div>
         ) : (
           <p className="text-xs text-muted">
-            {bucketLabel(
-              props.preset === "none"
-                ? "none"
-                : props.preset === "1+0"
-                  ? "bullet"
-                  : props.preset === "30+0"
-                    ? "classical"
-                    : "blitz",
-            )}
+            {(() => {
+              const p = TIME_PRESETS.find((t) => t.id === props.preset) ?? TIME_PRESETS[0];
+              return bucketLabel(bucketOf(p.initialMs, p.incrementMs));
+            })()}
           </p>
         )}
-      </Field>
+      </FieldGroup>
       {props.mode === "engine" ? (
-        <Field label={`Forza · ${levelById(props.level).name} · ${levelById(props.level).rating}`}>
-          <input
-            type="range"
-            min={1}
-            max={8}
-            value={props.level}
-            onChange={(e) => props.setLevel(Number(e.target.value))}
-            className="w-full accent-primary"
-          />
-        </Field>
+        <div className="space-y-2">
+          <span className="text-xs tracking-wide text-muted uppercase">Avversario</span>
+          <div className="grid grid-cols-2 gap-2" role="group" aria-label="Forza del motore">
+            {LEVELS.map((l) => (
+              <button
+                key={l.level}
+                type="button"
+                aria-pressed={props.level === l.level}
+                onClick={() => props.setLevel(l.level)}
+                className={`flex h-10 items-center justify-between gap-1 rounded-xl border px-2.5 text-[13px] transition ${
+                  props.level === l.level
+                    ? "border-primary bg-primary/10 text-primary"
+                    : "border-line text-muted hover:border-muted hover:text-fg"
+                }`}
+              >
+                <span className="truncate">{l.name}</span>
+                <span className="text-xs tabular-nums">{l.rating}</span>
+              </button>
+            ))}
+          </div>
+          <p className="text-xs text-muted">{levelById(props.level).blurb}</p>
+        </div>
       ) : null}
       {props.mode === "local" ? (
         <Field label="Nome dell'ospite">
@@ -811,21 +988,30 @@ function Setup(props: {
         <label className="flex items-center gap-2 text-sm">
           <input
             type="checkbox"
-            checked={props.rated}
+            className="size-4 accent-primary"
+            disabled={Boolean(props.fen.trim())}
+            checked={props.rated && !props.fen.trim()}
             onChange={(e) => props.setRated(e.target.checked)}
           />
-          Partita valutata
+          {props.fen.trim() ? "Da una posizione scelta: non valutata" : "Partita valutata"}
         </label>
       ) : (
         <p className="text-xs text-muted">In due allo stesso schermo non muove il punteggio.</p>
       )}
-      <Field label="FEN iniziale, se serve">
-        <TextInput
-          value={props.fen}
-          placeholder="Vuoto: posizione di partenza"
-          onChange={(e) => props.setFen(e.target.value)}
-        />
-      </Field>
+      <details open={Boolean(props.fen.trim())}>
+        <summary className="cursor-pointer text-sm text-muted hover:text-fg">
+          Parti da un'altra posizione
+        </summary>
+        <div className="mt-2">
+          <Field label="Posizione in formato FEN">
+            <TextInput
+              value={props.fen}
+              placeholder="Vuoto: posizione di partenza"
+              onChange={(e) => props.setFen(e.target.value)}
+            />
+          </Field>
+        </div>
+      </details>
       {props.error ? <p className="text-sm text-bad">{props.error}</p> : null}
       <Btn kind="primary" className="w-full" disabled={props.busy} onClick={props.onStart}>
         {props.mode === "online" ? "Apri stanza" : "Inizia"}
@@ -908,15 +1094,26 @@ function Settings({
 }) {
   const [draft, setDraft] = useState(prefs);
   const [label, setLabel] = useState(name);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
   return (
-    <div className="fixed inset-0 z-40 grid place-items-end bg-bg/80 p-4 sm:place-items-center">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Aspetto del tavolo"
+      className="fixed inset-0 z-50 grid place-items-end bg-bg/80 p-4 sm:place-items-center"
+      onPointerDown={(e) => e.target === e.currentTarget && onClose()}
+    >
       <Panel className="max-h-[90dvh] w-full max-w-md space-y-4 overflow-auto p-4">
         <h2 className="font-display text-2xl">Il tavolo</h2>
         <Field label="Il tuo nome">
           <TextInput value={label} onChange={(e) => setLabel(e.target.value)} />
         </Field>
         <PieceDefs />
-        <Field label="Scacchiera">
+        <FieldGroup label="Scacchiera">
           <div className="grid grid-cols-3 gap-2">
             {BOARD_THEMES.map((theme) => (
               <button
@@ -934,8 +1131,8 @@ function Settings({
               </button>
             ))}
           </div>
-        </Field>
-        <Field label="Pezzi">
+        </FieldGroup>
+        <FieldGroup label="Pezzi">
           <div className="grid grid-cols-3 gap-2">
             {PIECE_SETS.map((set) => {
               const theme = themeById(draft.board);
@@ -973,7 +1170,7 @@ function Settings({
               );
             })}
           </div>
-        </Field>
+        </FieldGroup>
         <label className="flex items-center gap-2 text-sm">
           <input
             type="checkbox"

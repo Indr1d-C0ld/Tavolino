@@ -22,7 +22,10 @@
     -moz-osx-font-smoothing: grayscale;
   }
   body {
-    background: var(--color-bg);
+    /* Luce calda dall'alto, come una lampada sul tavolo. */
+    background:
+      radial-gradient(90rem 34rem at 50% -14rem, #3a2a1a8c, transparent 70%) no-repeat,
+      var(--color-bg);
     color: var(--color-fg);
     font-family: var(--font-sans);
   }
@@ -30,8 +33,27 @@
   [role="button"]:not(:disabled) {
     cursor: pointer;
   }
+  :focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 2px;
+  }
+  ::selection {
+    background: #e0b15a59;
+  }
+  * {
+    scrollbar-color: var(--color-line) transparent;
+    scrollbar-width: thin;
+  }
   h1, h2, h3 {
     text-wrap: balance;
+  }
+}
+
+@layer components {
+  .panel {
+    box-shadow:
+      inset 0 1px 0 rgba(244, 236, 223, 0.045),
+      0 14px 30px -22px rgba(0, 0, 0, 0.9);
   }
 }
 

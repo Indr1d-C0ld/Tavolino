@@ -47,6 +47,10 @@ async function stato(request: Request): Promise<Response> {
   const [capo] = await sql<Row>`select p.display_name, p.rating from profiles p
     left join "user" u on u.id = p.user_id
     where not coalesce(u."isAnonymous", false) order by p.rating desc limit 1`;
+  const [e] = await sql<Row>`select count(*) filter (where ok) as risolti,
+      count(*) filter (where ok and at::date = current_date) as oggi from puzzle_attempts`;
+  const [o] = await sql<Row>`select count(distinct line_id) filter (where best_errors = 0) as linee,
+      count(*) filter (where last_at::date = current_date) as oggi from opening_progress`;
   const regole = await readSettings();
   const body = {
     versione: typeof __TAVOLINO_BUILD__ === "undefined" ? null : __TAVOLINO_BUILD__,
@@ -75,6 +79,12 @@ async function stato(request: Request): Promise<Response> {
             quando: new Date(ultima.finished_at as string).toISOString(),
           }
         : null,
+    },
+    allenamento: {
+      enigmi_risolti: num(e?.risolti),
+      enigmi_oggi: num(e?.oggi),
+      aperture_imparate: num(o?.linee),
+      aperture_oggi: num(o?.oggi),
     },
     accessi_24h: { riusciti: num(a?.accessi), falliti: num(a?.falliti) },
     primo_in_classifica: capo

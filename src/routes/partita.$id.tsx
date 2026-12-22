@@ -1,10 +1,10 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
+import { Chess } from "chess.js";
 import {
-  CartesianGrid,
-  Line,
-  LineChart,
+  Area,
+  AreaChart,
   ReferenceLine,
   ResponsiveContainer,
   Tooltip,
@@ -12,12 +12,23 @@ import {
   YAxis,
 } from "recharts";
 import { Board } from "@/components/chess/board";
+import { MoveList, StepButtons } from "@/components/chess/move-list";
 import { Shell } from "@/components/shell";
 import { Btn, Panel } from "@/components/ui";
 import { analyzeLine } from "@/lib/chess/analyze";
 import { engine } from "@/lib/chess/engine";
-import { getGame, getMe, saveAnalysis } from "@/lib/server/chess";
-import { START_FEN, tagGlyph, tagOf, turnOf, whiteWinPercent } from "@/lib/chess/domain";
+import { useMe } from "@/lib/use-me";
+import { getGame, saveAnalysis } from "@/lib/server/chess";
+import {
+  START_FEN,
+  itSan,
+  playUci,
+  resultLabel,
+  tagGlyph,
+  tagOf,
+  turnOf,
+  whiteWinPercent,
+} from "@/lib/chess/domain";
 
 export const Route = createFileRoute("/partita/$id")({ component: ReviewPage });
 
@@ -32,14 +43,7 @@ function ReviewPage() {
 
 function Review({ id }: { id: number }) {
   const qc = useQueryClient();
-  const me = useQuery({
-    queryKey: ["me"],
-    queryFn: async () => {
-      const res = await getMe();
-      if (!res.ok) throw new Error(res.error);
-      return res.data;
-    },
-  });
+  const { me, prefs } = useMe();
   const gameQuery = useQuery({
     queryKey: ["game", id],
     queryFn: async () => {
@@ -52,13 +56,14 @@ function Review({ id }: { id: number }) {
   const [ply, setPly] = useState<number | null>(null);
   const [progress, setProgress] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [flipped, setFlipped] = useState(false);
+  const [copied, setCopied] = useState(false);
   const index = ply ?? game?.moves.length ?? 0;
-  const fen = !game
-    ? START_FEN
-    : index === 0
-      ? game.initialFen
-      : game.moves[index - 1]?.fen || game.fen;
-  const prefs = me.data?.prefs;
+  const fenAt = (n: number) =>
+    !game ? START_FEN : n === 0 ? game.initialFen : game.moves[n - 1]?.fen || game.fen;
+  const fen = fenAt(index);
+  const black = Boolean(game && me && game.blackUserId === me.userId);
+  const orientation = black !== flipped ? "black" : "white";
 
   async function run() {
     if (!game) return;
@@ -74,6 +79,7 @@ function Review({ id }: { id: number }) {
         qc.setQueryData(["game", id], res.data);
         void qc.invalidateQueries({ queryKey: ["growth"] });
         void qc.invalidateQueries({ queryKey: ["me"] });
+        void qc.invalidateQueries({ queryKey: ["mistakes"] });
       }
     } catch (err) {
       if (!(err instanceof Error && err.message === "annullata")) setError("Analisi interrotta.");
@@ -96,53 +102,107 @@ function Review({ id }: { id: number }) {
     ply: i + 1,
     bianco: Math.round(whiteWinPercent({ cp: p.cp ?? 0, mate: null }) ?? 50),
   }));
+  const note = index > 0 ? game.analysis?.[index - 1] : undefined;
+  const tag = note ? tagOf(note.loss, note.best, note.drop) : null;
+  // Con una mossa imprecisa si mostra che cosa si doveva giocare, nella posizione di prima.
+  const better = note?.bestUci && tag && tag !== "best" ? note.bestUci : null;
+  let betterSan: string | null = null;
+  if (better) {
+    const m = playUci(new Chess(fenAt(index - 1)), better);
+    betterSan = m?.san ?? null;
+  }
+  const win = game.analysis
+    ? (whiteWinPercent({ cp: index > 0 ? (note?.cp ?? null) : 20, mate: null }) ?? null)
+    : null;
+  const marks = game.moves.map((_, i) => {
+    const n = game.analysis?.[i];
+    if (!n) return null;
+    const t = tagOf(n.loss, n.best, n.drop);
+    return {
+      glyph: tagGlyph(t),
+      tone: t === "blunder" || t === "mistake" ? "text-bad" : "text-primary",
+    };
+  });
   return (
     <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_22rem]">
       <div className="mx-auto w-full max-w-[44rem]">
-        <Board
-          fen={fen}
-          orientation="white"
-          themeId={prefs?.board ?? "noce"}
-          pieceSet={prefs?.pieces ?? "legno"}
-          coords={prefs?.coords !== false}
-          dots={false}
-          lastMove={index > 0 ? game.moves[index - 1] : null}
-          movable={false}
-          onMove={() => undefined}
-        />
-        <div className="mt-3 flex gap-2">
-          <Btn kind="ghost" onClick={() => setPly(0)}>
-            Inizio
-          </Btn>
-          <Btn kind="ghost" onClick={() => setPly(Math.max(0, index - 1))}>
-            Indietro
-          </Btn>
-          <Btn kind="ghost" onClick={() => setPly(Math.min(game.moves.length, index + 1))}>
-            Avanti
-          </Btn>
-          <Btn kind="ghost" onClick={() => setPly(game.moves.length)}>
-            Fine
-          </Btn>
+        <div className="flex items-stretch gap-2">
+          {win != null ? <WinBar white={win} flipped={orientation === "black"} /> : null}
+          <div className="min-w-0 flex-1">
+            <Board
+              fen={fen}
+              orientation={orientation}
+              themeId={prefs.board}
+              pieceSet={prefs.pieces}
+              coords={prefs.coords}
+              dots={false}
+              lastMove={index > 0 ? game.moves[index - 1] : null}
+              movable={false}
+              onMove={() => undefined}
+              arrows={
+                better ? [{ from: better.slice(0, 2), to: better.slice(2, 4), tone: "good" }] : []
+              }
+            />
+          </div>
         </div>
+        <div className="mt-3">
+          <StepButtons index={index} total={game.moves.length} onStep={setPly} />
+        </div>
+        <p aria-live="polite" className="mt-2 min-h-6 text-sm text-muted">
+          {note && tag ? (
+            <>
+              <span className="text-fg">{itSan(note.san)}</span>: {TAG_TEXT[tag]}
+              {betterSan ? (
+                <>
+                  . Meglio <span className="text-good">{itSan(betterSan)}</span>
+                </>
+              ) : null}
+              .
+            </>
+          ) : (
+            "Le frecce della tastiera scorrono la partita."
+          )}
+        </p>
       </div>
       <div className="space-y-3">
         <Panel className="space-y-3 p-4">
-          <h1 className="font-display text-2xl">
-            {game.whiteName} — {game.blackName}
-          </h1>
-          <p className="text-sm text-muted">{game.opening ?? "Apertura non classificata"}</p>
-          <p className="text-sm">
-            {game.accuracyWhite != null ? `Bianco ${game.accuracyWhite}%` : "Bianco —"}
-            {" · "}
-            {game.accuracyBlack != null ? `Nero ${game.accuracyBlack}%` : "Nero —"}
-          </p>
+          <div>
+            <h1 className="font-display text-2xl">
+              {game.whiteName} — {game.blackName}
+            </h1>
+            <p className="text-sm text-muted">
+              {resultLabel(game.result, game.resultReason)} ·{" "}
+              {game.opening ?? "apertura non classificata"}
+            </p>
+          </div>
+          {game.accuracyWhite != null || game.accuracyBlack != null ? (
+            <dl className="grid grid-cols-2 gap-2 text-center">
+              {(
+                [
+                  ["Bianco", game.accuracyWhite, game.blundersWhite, game.mistakesWhite],
+                  ["Nero", game.accuracyBlack, game.blundersBlack, game.mistakesBlack],
+                ] as const
+              ).map(([who, acc, blunders, mistakes]) => (
+                <div key={who} className="rounded-xl bg-raised p-2">
+                  <dt className="text-xs text-muted">Precisione {who}</dt>
+                  <dd className="font-display text-2xl tabular-nums">
+                    {acc != null ? `${acc}%` : "—"}
+                  </dd>
+                  <dd className="text-xs text-muted">
+                    {blunders ?? 0} sviste · {mistakes ?? 0} errori
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          ) : null}
           {game.status === "playing" || game.status === "waiting" ? (
             <Link to="/" search={{ partita: String(game.id) }} className="text-sm text-primary">
               Torna a giocare
             </Link>
           ) : (
             <Btn
-              kind="primary"
+              kind={game.analysis ? "ghost" : "primary"}
+              className="w-full"
               disabled={progress != null || !game.moves.length}
               onClick={() => void run()}
             >
@@ -153,65 +213,81 @@ function Review({ id }: { id: number }) {
                   : "Analizza con Stockfish"}
             </Btn>
           )}
+          {game.analysis && !game.analysis.some((p) => p.bestUci) ? (
+            <p className="text-xs text-muted">
+              Analisi salvata prima delle frecce: ricalcolala per vedere le mosse migliori.
+            </p>
+          ) : null}
           {error ? <p className="text-sm text-bad">{error}</p> : null}
-          <ol className="max-h-80 space-y-1 overflow-auto text-sm">
-            {pairNotes(game).map((row) => (
-              <li key={row.n} className="grid grid-cols-[2rem_1fr_1fr] gap-2">
-                <span className="text-muted tabular-nums">{row.n}.</span>
-                {row.white ? (
-                  <MoveCell
-                    san={row.white}
-                    ply={row.whitePly}
-                    active={index}
-                    onPick={setPly}
-                    tag={row.whiteTag}
-                  />
-                ) : (
-                  <span className="text-muted">…</span>
-                )}
-                <MoveCell
-                  san={row.black}
-                  ply={row.blackPly}
-                  active={index}
-                  onPick={setPly}
-                  tag={row.blackTag}
-                />
-              </li>
-            ))}
-          </ol>
+          <MoveList
+            sans={game.moves.map((m) => m.san)}
+            offset={turnOf(game.initialFen) === "b" ? 1 : 0}
+            firstNumber={Number(game.initialFen.split(" ")[5]) || 1}
+            here={index}
+            onPick={setPly}
+            marks={marks}
+            className="max-h-72"
+          />
+          <div className="grid grid-cols-2 gap-2">
+            <Btn onClick={() => setFlipped((f) => !f)}>Gira</Btn>
+            <Btn
+              onClick={() => {
+                void navigator.clipboard?.writeText(game.pgn).then(() => {
+                  setCopied(true);
+                  window.setTimeout(() => setCopied(false), 1400);
+                });
+              }}
+            >
+              {copied ? "Copiato" : "Copia PGN"}
+            </Btn>
+            <Link
+              to="/"
+              search={{ fen }}
+              className="col-span-2 inline-flex h-11 items-center justify-center rounded-xl border border-line bg-raised text-sm font-medium hover:bg-surface"
+            >
+              Gioca da questa posizione
+            </Link>
+          </div>
         </Panel>
         {chart.length ? (
-          <Panel className="h-52 p-3">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart
-                data={chart}
-                onClick={(state) => {
-                  const next = state?.activeTooltipIndex;
-                  if (typeof next === "number") setPly(next + 1);
-                }}
-              >
-                <CartesianGrid stroke="var(--color-line)" vertical={false} />
-                <XAxis dataKey="ply" hide />
-                <YAxis hide domain={[0, 100]} />
-                <ReferenceLine y={50} stroke="var(--color-line)" />
-                <Tooltip
-                  contentStyle={{
-                    background: "var(--color-surface)",
-                    border: "1px solid var(--color-line)",
-                    borderRadius: 12,
+          <Panel className="p-3">
+            <p className="px-1 pb-1 text-xs text-muted">Probabilità di vittoria del Bianco</p>
+            <div className="h-40">
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart
+                  data={chart}
+                  margin={{ top: 4, right: 4, bottom: 4, left: 4 }}
+                  onClick={(state) => {
+                    const next = state?.activeTooltipIndex;
+                    if (typeof next === "number") setPly(next + 1);
                   }}
-                  labelStyle={{ color: "var(--color-muted)" }}
-                />
-                <Line
-                  type="monotone"
-                  dataKey="bianco"
-                  name="Bianco %"
-                  stroke="var(--color-primary)"
-                  dot={false}
-                  strokeWidth={2}
-                />
-              </LineChart>
-            </ResponsiveContainer>
+                >
+                  <XAxis dataKey="ply" hide />
+                  <YAxis hide domain={[0, 100]} />
+                  <ReferenceLine y={50} stroke="var(--color-line)" />
+                  <ReferenceLine x={index} stroke="var(--color-muted)" />
+                  <Tooltip
+                    contentStyle={{
+                      background: "var(--color-surface)",
+                      border: "1px solid var(--color-line)",
+                      borderRadius: 12,
+                    }}
+                    labelFormatter={(n) => itSan(game.moves[Number(n) - 1]?.san ?? "")}
+                    formatter={(v) => [`${String(v)}%`, "Bianco"]}
+                    labelStyle={{ color: "var(--color-muted)" }}
+                  />
+                  <Area
+                    type="monotone"
+                    dataKey="bianco"
+                    stroke="var(--color-primary)"
+                    fill="var(--color-primary)"
+                    fillOpacity={0.16}
+                    strokeWidth={2}
+                    isAnimationActive={false}
+                  />
+                </AreaChart>
+              </ResponsiveContainer>
+            </div>
           </Panel>
         ) : null}
       </div>
@@ -219,72 +295,26 @@ function Review({ id }: { id: number }) {
   );
 }
 
-function pairNotes(game: {
-  initialFen: string;
-  moves: { san: string }[];
-  analysis: { loss: number; best: boolean; drop?: number }[] | null;
-}) {
-  const rows: {
-    n: number;
-    white?: string;
-    black?: string;
-    whitePly?: number;
-    blackPly?: number;
-    whiteTag?: string;
-    blackTag?: string;
-  }[] = [];
-  // Se la partita parte col Nero al tratto, la prima riga ha il Bianco vuoto.
-  const offset = turnOf(game.initialFen) === "b" ? 1 : 0;
-  const firstNumber = Number(game.initialFen.split(" ")[5]) || 1;
-  game.moves.forEach((move, i) => {
-    const slot = i + offset;
-    const n = Math.floor(slot / 2);
-    if (!rows[n]) rows[n] = { n: firstNumber + n };
-    const note = game.analysis?.[i];
-    const tag = note ? tagGlyph(tagOf(note.loss, note.best, note.drop)) : "";
-    if (slot % 2 === 0) {
-      rows[n].white = move.san;
-      rows[n].whitePly = i + 1;
-      rows[n].whiteTag = tag;
-    } else {
-      rows[n].black = move.san;
-      rows[n].blackPly = i + 1;
-      rows[n].blackTag = tag;
-    }
-  });
-  return rows;
-}
+const TAG_TEXT = {
+  best: "la mossa giusta",
+  good: "buona",
+  inaccuracy: "imprecisa",
+  mistake: "un errore",
+  blunder: "una svista",
+} as const;
 
-function MoveCell({
-  san,
-  ply,
-  active,
-  onPick,
-  tag,
-}: {
-  san?: string;
-  ply?: number;
-  active: number;
-  onPick: (n: number) => void;
-  tag?: string;
-}) {
-  if (!san || ply == null) return <span />;
-  const hot =
-    tag === "??"
-      ? "text-bad"
-      : tag === "?"
-        ? "text-bad"
-        : tag === "?!"
-          ? "text-primary"
-          : "text-fg";
+/** Colonna della probabilità di vittoria: la parte chiara è il Bianco. */
+function WinBar({ white, flipped }: { white: number; flipped: boolean }) {
   return (
-    <button
-      type="button"
-      onClick={() => onPick(ply)}
-      className={`text-left tabular-nums ${active === ply ? "text-primary" : hot}`}
+    <div
+      className="relative w-3 overflow-hidden rounded-full border border-line bg-[#0d0b09]"
+      role="img"
+      aria-label={`Probabilità di vittoria del Bianco: ${Math.round(white)}%`}
     >
-      {san}
-      {tag ? <span className="ml-1 text-xs">{tag}</span> : null}
-    </button>
+      <div
+        className="absolute inset-x-0 bg-fg transition-[height] duration-300"
+        style={{ height: `${white}%`, [flipped ? "top" : "bottom"]: 0 }}
+      />
+    </div>
   );
 }

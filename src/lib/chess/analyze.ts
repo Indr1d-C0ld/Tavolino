@@ -1,6 +1,5 @@
 import { engine, whiteEval } from "./engine";
 import {
-  levelById,
   plyNote,
   terminalEval,
   turnOf,
@@ -14,7 +13,7 @@ import {
  * (quello che arriva prima). Con meno, le valutazioni di due posizioni vicine
  * ballano abbastanza da far sembrare errori mosse buone.
  */
-const ANALYSIS = { ...levelById(8), slip: 0, skill: 20, depth: 16, movetime: 1200 };
+const ANALYSIS = { depth: 16, movetime: 1200 };
 
 function same(a: string, b: string) {
   return a.toLowerCase() === b.toLowerCase();
@@ -40,13 +39,14 @@ export async function analyzeLine(
     }
     onProgress(i + 1, fens.length);
   }
-  return moves.map((m, i) =>
-    plyNote(
+  return moves.map((m, i) => ({
+    ...plyNote(
       m.san,
       turnOf(fens[i]),
       marks[i].eval,
       marks[i + 1]?.eval ?? null,
       same(m.uci, marks[i].best),
     ),
-  );
+    ...(marks[i].best ? { bestUci: marks[i].best } : {}),
+  }));
 }

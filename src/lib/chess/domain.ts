@@ -1,4 +1,6 @@
 import { Chess, type Move, type PieceSymbol, type Square } from "chess.js";
+import type { Style } from "./strength.ts";
+import { OPENING_LINES, positionKey } from "./openings.ts";
 
 export const START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 
@@ -32,6 +34,8 @@ export type PlyNote = {
    * della correzione: quelle si ricalcolano.
    */
   drop?: number;
+  /** Mossa consigliata da Stockfish al posto di quella giocata (UCI). */
+  bestUci?: string;
 };
 
 export type AnalysisPayload = {
@@ -242,21 +246,116 @@ export type Level = {
   level: number;
   name: string;
   rating: number;
+  /** Che avversario è, in parole. */
+  blurb: string;
   depth: number;
   movetime: number;
-  skill: number;
-  slip: number;
-};
+  /** Per quante semimosse può seguire il repertorio di aperture. */
+  book: number;
+} & Style;
 
+/**
+ * I livelli. Sotto c'è sempre Stockfish 19: cambia quanto calcola e quanto è disposto ad
+ * accontentarsi (vedi `strength.ts`). Nessun livello gioca mosse a caso. Il punteggio è
+ * misurato con `scripts/motore/torneo.mjs`, contro Stockfish limitato con UCI_Elo.
+ */
 export const LEVELS: Level[] = [
-  { level: 1, name: "Primi passi", rating: 600, depth: 1, movetime: 120, skill: 0, slip: 0.62 },
-  { level: 2, name: "Scolaro", rating: 900, depth: 2, movetime: 180, skill: 2, slip: 0.4 },
-  { level: 3, name: "Circolo", rating: 1200, depth: 5, movetime: 280, skill: 5, slip: 0.2 },
-  { level: 4, name: "Agonista", rating: 1450, depth: 7, movetime: 420, skill: 8, slip: 0.1 },
-  { level: 5, name: "Esperto", rating: 1700, depth: 9, movetime: 560, skill: 12, slip: 0.04 },
-  { level: 6, name: "Maestro", rating: 1950, depth: 11, movetime: 720, skill: 16, slip: 0 },
-  { level: 7, name: "Grande maestro", rating: 2250, depth: 13, movetime: 1000, skill: 19, slip: 0 },
-  { level: 8, name: "Stockfish", rating: 2600, depth: 16, movetime: 1400, skill: 20, slip: 0 },
+  {
+    level: 1,
+    name: "Primi passi",
+    rating: 550,
+    blurb: "Conosce le regole e poco più: regala volentieri.",
+    depth: 1,
+    movetime: 300,
+    book: 2,
+    multipv: 24,
+    temp: 190,
+    maxLoss: 500,
+  },
+  {
+    level: 2,
+    name: "Scolaro",
+    rating: 850,
+    blurb: "Sviluppa i pezzi, ma vede solo le minacce dirette.",
+    depth: 1,
+    movetime: 300,
+    book: 4,
+    multipv: 20,
+    temp: 130,
+    maxLoss: 380,
+  },
+  {
+    level: 3,
+    name: "Circolo",
+    rating: 1200,
+    blurb: "Non lascia pezzi in presa; sbaglia i piani e le tattiche lunghe.",
+    depth: 2,
+    movetime: 400,
+    book: 8,
+    multipv: 14,
+    temp: 97,
+    maxLoss: 280,
+  },
+  {
+    level: 4,
+    name: "Agonista",
+    rating: 1500,
+    blurb: "Punisce gli errori semplici e difende con ordine.",
+    depth: 3,
+    movetime: 500,
+    book: 10,
+    multipv: 12,
+    temp: 75,
+    maxLoss: 210,
+  },
+  {
+    level: 5,
+    name: "Esperto",
+    rating: 1800,
+    blurb: "Vede le combinazioni brevi: serve un piano vero.",
+    depth: 4,
+    movetime: 600,
+    book: 14,
+    multipv: 10,
+    temp: 56,
+    maxLoss: 150,
+  },
+  {
+    level: 6,
+    name: "Maestro",
+    rating: 2200,
+    blurb: "Concede poco e converte i vantaggi.",
+    depth: 5,
+    movetime: 800,
+    book: 16,
+    multipv: 8,
+    temp: 39,
+    maxLoss: 105,
+  },
+  {
+    level: 7,
+    name: "Grande maestro",
+    rating: 2550,
+    blurb: "Quasi sempre la mossa giusta.",
+    depth: 7,
+    movetime: 1000,
+    book: 18,
+    multipv: 6,
+    temp: 25,
+    maxLoss: 80,
+  },
+  {
+    level: 8,
+    name: "Stockfish",
+    rating: 3000,
+    blurb: "Il motore a piena forza, senza sconti.",
+    depth: 24,
+    movetime: 1800,
+    book: 18,
+    multipv: 1,
+    temp: 0,
+    maxLoss: 0,
+  },
 ];
 
 export function levelById(level: number): Level {
@@ -371,14 +470,59 @@ const OPENINGS: [string, string][] = [
   ["g3", "Fianchetto di re"],
 ];
 
-const OPENING_SORTED = [...OPENINGS].sort((a, b) => b[0].length - a[0].length);
+let openingNames: Map<string, string> | null = null;
 
-export function detectOpening(sans: string[]): string | null {
-  const line = sans.join(" ");
-  for (const [prefix, name] of OPENING_SORTED) {
-    if (line === prefix || line.startsWith(`${prefix} `)) return name;
+/** Nome per ogni posizione nota: le radici qui sopra più il punto d'arrivo delle linee del repertorio. */
+function namesByPosition(): Map<string, string> {
+  if (openingNames) return openingNames;
+  openingNames = new Map();
+  // Ogni linea dà il suo nome da dove si separa dalle altre, non solo in fondo.
+  const seen = new Map<string, number>();
+  for (const l of OPENING_LINES)
+    l.moves.forEach((_, i) => {
+      const k = l.moves.slice(0, i + 1).join(" ");
+      seen.set(k, (seen.get(k) ?? 0) + 1);
+    });
+  for (const l of OPENING_LINES) {
+    const chess = new Chess();
+    l.moves.forEach((san, i) => {
+      chess.move(san);
+      const own = seen.get(l.moves.slice(0, i + 1).join(" ")) === 1 || i === l.moves.length - 1;
+      if (own && i >= 2) openingNames!.set(positionKey(chess.fen()), `${l.family}: ${l.name}`);
+    });
   }
-  return null;
+  for (const [line, name] of OPENINGS) {
+    const chess = new Chess();
+    for (const san of line.split(" ")) chess.move(san);
+    openingNames.set(positionKey(chess.fen()), name);
+  }
+  return openingNames;
+}
+
+/**
+ * L'apertura di una partita: vale l'ultima posizione conosciuta, così si riconosce anche
+ * chi ci arriva con un altro ordine di mosse.
+ */
+export function detectOpening(sans: string[]): string | null {
+  const names = namesByPosition();
+  const chess = new Chess();
+  let found: string | null = null;
+  for (const san of sans.slice(0, 24)) {
+    try {
+      chess.move(san);
+    } catch {
+      break;
+    }
+    found = names.get(positionKey(chess.fen())) ?? found;
+  }
+  return found;
+}
+
+const FIGURE_IT: Record<string, string> = { K: "R", Q: "D", R: "T", B: "A", N: "C" };
+
+/** Una mossa in notazione italiana: Nf3 → Cf3, exd8=Q → exd8=D. Solo per mostrarla. */
+export function itSan(san: string): string {
+  return san.replace(/[KQRBN]/g, (c) => FIGURE_IT[c]);
 }
 
 export function playUci(chess: Chess, uci: string): Move | null {
@@ -715,6 +859,11 @@ export type Snap = {
   peak: number;
   playDays: number;
   bestStreak: number;
+  puzzlesSolved: number;
+  puzzleStreak: number;
+  puzzlePeak: number;
+  openingsLearned: number;
+  openingsMastered: number;
 };
 
 export type Achv = {
@@ -834,6 +983,22 @@ export const ACHIEVEMENTS: Achv[] = [
   a("serie3", "Tre di fila", "Tre vittorie valutate di seguito.", 3, (s) => s.bestStreak),
   a("serie5", "Cinque di fila", "Cinque vittorie valutate di seguito.", 5, (s) => s.bestStreak),
   a("serie8", "Otto di fila", "Otto vittorie valutate di seguito.", 8, (s) => s.bestStreak),
+  a("en1", "Primo enigma", "Risolvi un enigma senza errori.", 1, (s) => s.puzzlesSolved),
+  a("en25", "Mente allenata", "Venticinque enigmi risolti.", 25, (s) => s.puzzlesSolved),
+  a("en100", "Cento enigmi", "Cento enigmi risolti.", 100, (s) => s.puzzlesSolved),
+  a("en500", "Cacciatore di matti", "Cinquecento enigmi risolti.", 500, (s) => s.puzzlesSolved),
+  a("enserie", "Dieci senza sbagliare", "Dieci enigmi di seguito.", 10, (s) => s.puzzleStreak),
+  a("en1600", "Tattico", "Raggiungi 1600 negli enigmi.", 1600, (s) => s.puzzlePeak),
+  a("ap1", "Prime mosse", "Impara una linea d'apertura a memoria.", 1, (s) => s.openingsLearned),
+  a("ap10", "Repertorio", "Dieci linee d'apertura imparate.", 10, (s) => s.openingsLearned),
+  a("ap50", "Teorico", "Cinquanta linee d'apertura imparate.", 50, (s) => s.openingsLearned),
+  a(
+    "apm",
+    "A occhi chiusi",
+    "Cinque linee consolidate: tre ripassi puliti ciascuna.",
+    5,
+    (s) => s.openingsMastered,
+  ),
   a("re", "Re del tavolo", "Picco di almeno 2000 e venticinque vittorie valutate.", 1, (s) =>
     s.peak >= 2000 && s.wins >= 25 ? 1 : 0,
   ),

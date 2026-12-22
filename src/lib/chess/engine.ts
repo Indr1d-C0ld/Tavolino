@@ -1,5 +1,7 @@
 import { Chess } from "chess.js";
 import type { Level } from "./domain";
+import { bookMoves } from "./openings.ts";
+import { chooseMove, type Candidate } from "./strength.ts";
 
 export type SearchInfo = {
   cp: number | null;
@@ -9,6 +11,11 @@ export type SearchInfo = {
 };
 
 type Kind = "stockfish" | "fallback";
+
+/** Limiti di una ricerca: si ferma al primo che scatta. */
+export type Search = { depth: number; movetime: number; multipv?: number };
+
+type Found = { uci: string; info: SearchInfo; lines: (SearchInfo & Candidate)[] };
 
 const VAL: Record<string, number> = { p: 100, n: 320, b: 330, r: 500, q: 900, k: 0 };
 
@@ -93,11 +100,12 @@ class StockfishClient {
   private boot: Promise<Kind> | null = null;
   private phase: "idle" | "waitready" | "search" = "idle";
   private pending: {
-    resolve: (v: { uci: string; info: SearchInfo }) => void;
+    resolve: (v: Found) => void;
     reject: (e: Error) => void;
   } | null = null;
   private info: SearchInfo = { cp: null, mate: null, depth: 0, pv: "" };
-  private job: { fen: string; depth: number; movetime: number } | null = null;
+  private lines: (SearchInfo & Candidate)[] = [];
+  private job: ({ fen: string } & Search) | null = null;
   private listeners = new Set<(s: EngineState) => void>();
   state: EngineState = "idle";
 
@@ -166,7 +174,12 @@ class StockfishClient {
   private onLine(line: string) {
     if (this.phase === "search") {
       const parsed = parseInfo(line);
-      if (parsed && (parsed.cp != null || parsed.mate != null)) this.info = parsed;
+      if (parsed && (parsed.cp != null || parsed.mate != null)) {
+        const i = Number(line.match(/\bmultipv (\d+)/)?.[1] ?? 1) - 1;
+        if (i === 0) this.info = parsed;
+        const uci = parsed.pv.split(" ")[0];
+        if (uci) this.lines[i] = { ...parsed, uci };
+      }
     }
     if (line === "readyok" && this.phase === "waitready" && this.job && this.worker) {
       this.phase = "search";
@@ -184,7 +197,7 @@ class StockfishClient {
       this.phase = "idle";
       const pending = this.pending;
       this.pending = null;
-      pending?.resolve({ uci, info: this.info });
+      pending?.resolve({ uci, info: this.info, lines: this.lines.filter(Boolean) });
     }
   }
 
@@ -202,10 +215,39 @@ class StockfishClient {
     }
   }
 
-  async bestMove(
+  /**
+   * La mossa di un livello: prima il repertorio di aperture, poi le candidate di
+   * Stockfish fra cui `chooseMove` sceglie secondo la forza del livello.
+   */
+  async playLevel(
     fen: string,
     level: Level,
-  ): Promise<{ uci: string; info: SearchInfo; kind: Kind }> {
+    /** Mosse giocate dalla posizione iniziale; null se la partita parte da un'altra. */
+    sans: string[] | null,
+  ): Promise<{ uci: string; info: SearchInfo | null; kind: Kind; book: boolean }> {
+    if (sans && sans.length < level.book) {
+      // Ai livelli alti niente linee isolate (di solito gambetti dubbi).
+      const options = [...bookMoves(sans)].filter(([, n]) => level.level < 5 || n >= 3);
+      let pick = Math.random() * options.reduce((a, [, n]) => a + n, 0);
+      for (const [san, n] of options) {
+        pick -= n;
+        if (pick > 0) continue;
+        const uci = new Chess(fen).move(san).lan;
+        return { uci, info: null, kind: "stockfish", book: true };
+      }
+    }
+    const found = await this.bestMove(fen, level);
+    const chosen = chooseMove(found.lines, level);
+    return {
+      uci: chosen?.uci ?? found.uci,
+      info: found.info,
+      kind: found.kind,
+      book: false,
+    };
+  }
+
+  /** La mossa migliore a piena forza, nei limiti dati (analisi, suggerimenti, livelli). */
+  async bestMove(fen: string, search: Search): Promise<Found & { kind: Kind }> {
     const my = ++this.gen;
     const kind = await Promise.race([
       this.ready(),
@@ -222,19 +264,19 @@ class StockfishClient {
     if (kind === "fallback" || !this.worker) {
       await new Promise((r) => setTimeout(r, 40));
       if (my !== this.gen) throw new Error("annullata");
-      return { ...fallbackMove(fen, Math.min(level.depth, 2)), kind: "fallback" };
+      return { ...fallbackMove(fen, Math.min(search.depth, 2)), lines: [], kind: "fallback" };
     }
     this.info = { cp: null, mate: null, depth: 0, pv: "" };
-    this.job = { fen, depth: level.depth, movetime: level.movetime };
-    const result = await new Promise<{ uci: string; info: SearchInfo }>((resolve, reject) => {
+    this.lines = [];
+    this.job = { fen, depth: search.depth, movetime: search.movetime };
+    const result = await new Promise<Found>((resolve, reject) => {
       if (my !== this.gen) {
         reject(new Error("annullata"));
         return;
       }
       this.pending = { resolve, reject };
       this.phase = "waitready";
-      this.worker?.postMessage(`setoption name Skill Level value ${level.skill}`);
-      this.worker?.postMessage("setoption name UCI_LimitStrength value false");
+      this.worker?.postMessage(`setoption name MultiPV value ${search.multipv ?? 1}`);
       this.worker?.postMessage("isready");
     });
     if (my !== this.gen) throw new Error("annullata");

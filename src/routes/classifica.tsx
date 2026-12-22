@@ -40,6 +40,7 @@ function BoardList() {
               <th className="px-3 py-3 font-medium">Punteggio</th>
               <th className="px-3 py-3 font-medium">Partite</th>
               <th className="px-3 py-3 font-medium">Vittorie</th>
+              <th className="px-3 py-3 font-medium">Enigmi</th>
             </tr>
           </thead>
           <tbody>
@@ -53,6 +54,7 @@ function BoardList() {
                 </td>
                 <td className="px-3 py-3 tabular-nums">{row.games}</td>
                 <td className="px-3 py-3 tabular-nums">{row.wins}</td>
+                <td className="px-3 py-3 tabular-nums">{row.puzzles ?? "—"}</td>
               </tr>
             ))}
           </tbody>

@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type PointerEvent } from "react";
+import { useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { Chess } from "chess.js";
 import { themeById, type PieceSetId, type StoredMove } from "@/lib/chess/domain";
 import { PieceDefs, PieceSvg } from "./pieces";
@@ -29,6 +29,59 @@ function squareFromPoint(px: number, py: number, rect: DOMRect, orientation: "wh
   return squareName(file, rank);
 }
 
+/** Colori delle frecce e delle case evidenziate. */
+const TONES = { good: "#7fb069", bad: "#d4785a", hint: "#e0b15a", info: "#6fa8dc" } as const;
+export type Tone = keyof typeof TONES;
+export type Arrow = { from: string; to: string; tone?: Tone };
+
+type Tracked = { id: number; square: string; code: string };
+
+/**
+ * Dà ai pezzi un'identità che sopravvive alla mossa, così il pezzo scivola da una casa
+ * all'altra invece di sparire e ricomparire. Chi è rimasto fermo tiene il suo numero; chi
+ * è arrivato prende quello del pezzo uguale più vicino fra quelli partiti.
+ */
+function track(prev: Tracked[], next: { square: string; code: string }[]): Tracked[] {
+  const left = new Map(prev.map((p) => [p.square, p]));
+  const out: Tracked[] = [];
+  const arrived: { square: string; code: string }[] = [];
+  for (const n of next) {
+    const same = left.get(n.square);
+    if (same && same.code === n.code) {
+      out.push(same);
+      left.delete(n.square);
+    } else arrived.push(n);
+  }
+  let id = prev.reduce((a, p) => Math.max(a, p.id), 0);
+  for (const n of arrived) {
+    let best: Tracked | null = null;
+    let far = 99;
+    for (const p of left.values()) {
+      if (p.code !== n.code) continue;
+      const d = Math.hypot(
+        p.square.charCodeAt(0) - n.square.charCodeAt(0),
+        p.square.charCodeAt(1) - n.square.charCodeAt(1),
+      );
+      if (d < far) {
+        far = d;
+        best = p;
+      }
+    }
+    if (best) left.delete(best.square);
+    out.push({ ...n, id: best ? best.id : ++id });
+  }
+  return out.sort((a, b) => a.id - b.id);
+}
+
+const NAMES: Record<string, string> = {
+  p: "pedone",
+  n: "cavallo",
+  b: "alfiere",
+  r: "torre",
+  q: "donna",
+  k: "re",
+};
+
 export function Board({
   fen,
   orientation,
@@ -39,6 +92,8 @@ export function Board({
   lastMove,
   movable,
   onMove,
+  arrows = [],
+  marks = {},
 }: {
   fen: string;
   orientation: "white" | "black";
@@ -46,9 +101,12 @@ export function Board({
   pieceSet: PieceSetId;
   coords: boolean;
   dots: boolean;
-  lastMove: StoredMove | null;
+  lastMove: Pick<StoredMove, "from" | "to"> | null;
   movable: boolean;
   onMove: (from: string, to: string, promotion?: Promo) => void;
+  arrows?: Arrow[];
+  /** Case da evidenziare: casa → tono. */
+  marks?: Record<string, Tone>;
 }) {
   const theme = themeById(themeId);
   const wrap = useRef<HTMLDivElement>(null);
@@ -77,6 +135,15 @@ export function Board({
       pieces.push({ square: squareName(f, 7 - r), code: `${p.color}${p.type}` });
     });
   });
+  const [tracked, setTracked] = useState(() => ({ fen, items: track([], pieces) }));
+  if (tracked.fen !== fen) {
+    setTracked({ fen, items: track(tracked.items, pieces) });
+    if (selected) setSelected(null);
+    if (promo) setPromo(null);
+  }
+  /** Casa in cui il pezzo è stato appena posato a mano: lì non serve l'animazione. */
+  const [dropped, setDropped] = useState<string | null>(null);
+  const [cursor, setCursor] = useState<string | null>(null);
   const king = chess.isCheck()
     ? (pieces.find((p) => p.code === `${chess.turn()}k`)?.square ?? null)
     : null;
@@ -87,25 +154,54 @@ export function Board({
       setSelected(null);
       return;
     }
-    if (
-      move.promotion ||
-      (move.piece === "p" && (to[1] === "8" || to[1] === "1") && !move.promotion)
-    ) {
-      const needs = chess
-        .moves({ square: from as "a1", verbose: true })
-        .some((m) => m.to === to && (m.promotion || to[1] === "8" || to[1] === "1"));
-      if (needs && (to[1] === "8" || to[1] === "1") && move.piece === "p") {
-        setPromo({ from, to });
-        setSelected(null);
-        return;
-      }
+    if (move.promotion) {
+      setPromo({ from, to });
+      setSelected(null);
+      return;
     }
     setSelected(null);
-    onMove(from, to, move.promotion as Promo | undefined);
+    onMove(from, to);
+  }
+
+  function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (!movable) return;
+    const step: Record<string, [number, number]> = {
+      ArrowLeft: [-1, 0],
+      ArrowRight: [1, 0],
+      ArrowUp: [0, 1],
+      ArrowDown: [0, -1],
+    };
+    if (event.key === "Escape") {
+      setSelected(null);
+      setPromo(null);
+      return;
+    }
+    if (step[event.key]) {
+      event.preventDefault();
+      const flip = orientation === "white" ? 1 : -1;
+      const now = cursor ?? (orientation === "white" ? "e2" : "e7");
+      const f = now.charCodeAt(0) - 97 + step[event.key][0] * flip;
+      const r = Number(now[1]) - 1 + step[event.key][1] * flip;
+      if (cursor) {
+        if (f >= 0 && f < 8 && r >= 0 && r < 8) setCursor(squareName(f, r));
+      } else setCursor(now);
+      return;
+    }
+    if ((event.key === "Enter" || event.key === " ") && cursor) {
+      event.preventDefault();
+      setDropped(null);
+      if (selected && dests.has(cursor)) tryMove(selected, cursor);
+      else {
+        const piece = pieces.find((p) => p.square === cursor);
+        setSelected(piece && piece.code[0] === chess.turn() ? cursor : null);
+      }
+    }
   }
 
   function onPointerDown(event: PointerEvent<HTMLDivElement>) {
-    if (!movable || !wrap.current) return;
+    if (!movable || !wrap.current || event.button > 0) return;
+    setDropped(null);
+    setCursor(null);
     const square = squareFromPoint(
       event.clientX,
       event.clientY,
@@ -146,13 +242,18 @@ export function Board({
       ) > 10;
     const square = squareFromPoint(event.clientX, event.clientY, rect, orientation);
     setDrag(null);
-    if (square && square !== from && dests.has(square) && (moved || true)) {
+    if (square && square !== from && dests.has(square)) {
+      setDropped(square);
       tryMove(from, square);
       return;
     }
     if (!moved) setSelected(from);
   }
 
+  const at = cursor ? pieces.find((p) => p.square === cursor) : null;
+  const spoken = cursor
+    ? `${cursor}${at ? `, ${NAMES[at.code[1]]} ${at.code[0] === "w" ? "bianco" : "nero"}` : ", vuota"}${selected === cursor ? ", selezionata" : dests.has(cursor) ? ", mossa possibile" : ""}`
+    : "";
   const framed = Boolean(theme.frame);
   /** Spessore della cornice, in % del lato. */
   const rim = framed ? 4.2 : 0;
@@ -209,7 +310,15 @@ export function Board({
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={() => setDrag(null)}
+        onKeyDown={onKeyDown}
+        onBlur={() => setCursor(null)}
+        tabIndex={movable ? 0 : -1}
+        role="group"
+        aria-label={`Scacchiera. Muove il ${chess.turn() === "w" ? "Bianco" : "Nero"}. Frecce per spostarsi, Invio per scegliere.`}
       >
+        <span className="sr-only" aria-live="polite">
+          {spoken}
+        </span>
         {Array.from({ length: 64 }, (_, i) => {
           const f = i % 8;
           const r = Math.floor(i / 8);
@@ -252,6 +361,18 @@ export function Board({
                   }
                 />
               ) : null}
+              {marks[name] ? (
+                <span
+                  className="absolute inset-0"
+                  style={{ background: `${TONES[marks[name]]}99` }}
+                />
+              ) : null}
+              {cursor === name ? (
+                <span
+                  className="absolute inset-0 z-10"
+                  style={{ boxShadow: "inset 0 0 0 3px #f4ecdf, inset 0 0 0 5px #14110e" }}
+                />
+              ) : null}
               {coordsInSquares && f === 0 ? (
                 <span className="absolute top-0.5 left-1 text-[10px] font-medium tabular-nums">
                   {rank + 1}
@@ -277,19 +398,39 @@ export function Board({
             </div>
           );
         })}
-        {pieces.map((p) => {
-          if (drag?.from === p.square) return null;
-          const pos = visualOf(p.square, orientation, 100);
-          return (
-            <div
-              key={p.square}
-              className="pointer-events-none absolute grid place-items-center"
-              style={{ left: `${pos.x}%`, top: `${pos.y}%`, width: "12.5%", height: "12.5%" }}
-            >
-              <PieceSvg code={p.code} set={pieceSet} />
-            </div>
-          );
-        })}
+        <div key={orientation} className="pointer-events-none absolute inset-0">
+          {tracked.items.map((p) => {
+            const pos = visualOf(p.square, orientation, 100);
+            return (
+              <div
+                key={p.id}
+                className="absolute grid place-items-center"
+                style={{
+                  left: `${pos.x}%`,
+                  top: `${pos.y}%`,
+                  width: "12.5%",
+                  height: "12.5%",
+                  opacity: drag?.from === p.square ? 0 : 1,
+                  transition:
+                    dropped === p.square ? "none" : "left 170ms ease-out, top 170ms ease-out",
+                }}
+              >
+                <PieceSvg code={p.code} set={pieceSet} />
+              </div>
+            );
+          })}
+        </div>
+        {arrows.length ? (
+          <svg
+            viewBox="0 0 8 8"
+            className="pointer-events-none absolute inset-0 h-full w-full"
+            aria-hidden="true"
+          >
+            {arrows.map((a) => (
+              <ArrowShape key={`${a.from}${a.to}`} arrow={a} orientation={orientation} />
+            ))}
+          </svg>
+        ) : null}
         {drag && wrap.current
           ? (() => {
               const rect = wrap.current!.getBoundingClientRect();
@@ -318,7 +459,8 @@ export function Board({
               <button
                 key={p}
                 type="button"
-                className="grid h-14 w-14 place-items-center rounded-xl border border-line bg-raised"
+                aria-label={`Promuovi a ${NAMES[p]}`}
+                className="grid h-14 w-14 place-items-center rounded-xl border border-line bg-raised transition hover:border-primary"
                 onClick={() => {
                   const choice = promo;
                   setPromo(null);
@@ -332,5 +474,33 @@ export function Board({
         </div>
       ) : null}
     </div>
+  );
+}
+
+/** Freccia da casa a casa, in unità di casa (la scacchiera è 8×8). */
+function ArrowShape({ arrow, orientation }: { arrow: Arrow; orientation: "white" | "black" }) {
+  const a = visualOf(arrow.from, orientation, 8);
+  const b = visualOf(arrow.to, orientation, 8);
+  const [x1, y1, x2, y2] = [a.x + 0.5, a.y + 0.5, b.x + 0.5, b.y + 0.5];
+  const len = Math.hypot(x2 - x1, y2 - y1) || 1;
+  const [ux, uy] = [(x2 - x1) / len, (y2 - y1) / len];
+  const color = TONES[arrow.tone ?? "hint"];
+  const [bx, by] = [x2 - ux * 0.42, y2 - uy * 0.42];
+  return (
+    <g opacity={0.82}>
+      <line
+        x1={x1 + ux * 0.28}
+        y1={y1 + uy * 0.28}
+        x2={bx}
+        y2={by}
+        stroke={color}
+        strokeWidth={0.17}
+        strokeLinecap="round"
+      />
+      <polygon
+        points={`${x2 - ux * 0.02},${y2 - uy * 0.02} ${bx - uy * 0.24},${by + ux * 0.24} ${bx + uy * 0.24},${by - ux * 0.24}`}
+        fill={color}
+      />
+    </g>
   );
 }
