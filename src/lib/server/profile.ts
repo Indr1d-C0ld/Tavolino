@@ -52,7 +52,8 @@ export async function ensureProfile(sql: Sql, uid: string): Promise<Row> {
   return again[0];
 }
 
-const SNAP_SQL = `with me as (select $1::text as uid)
+const SNAP_SQL = `with me as (select $1::text as uid,
+  coalesce((select stats_since from profiles where user_id = $1::text), '-infinity'::timestamptz) as since)
 select
   count(*) filter (where g.status = 'finished' and g.mode <> 'import') as games,
   count(*) filter (where g.status = 'finished' and g.rated and ((g.white_user_id = me.uid and g.result = '1-0') or (g.black_user_id = me.uid and g.result = '0-1'))) as wins,
@@ -100,7 +101,8 @@ select
   count(*) filter (where g.status = 'finished' and g.finished_hour is not null and (g.finished_hour >= 22 or g.finished_hour < 5) and g.mode <> 'import' and (g.white_user_id = me.uid or g.black_user_id = me.uid or g.owner_id = me.uid)) as night,
   count(*) filter (where g.status = 'finished' and g.finished_hour >= 5 and g.finished_hour <= 8 and g.mode <> 'import' and (g.white_user_id = me.uid or g.black_user_id = me.uid or g.owner_id = me.uid)) as morning
 from games g, me
-where g.white_user_id = me.uid or g.black_user_id = me.uid or (g.owner_id = me.uid and g.mode in ('local', 'import'))`;
+where greatest(g.created_at, coalesce(g.finished_at, g.created_at)) > me.since
+  and (g.white_user_id = me.uid or g.black_user_id = me.uid or (g.owner_id = me.uid and g.mode in ('local', 'import')))`;
 
 export async function loadSnap(
   sql: Sql,

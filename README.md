@@ -188,6 +188,11 @@ solo l'interfaccia. Sette schede:
 - **Regolazioni**: iscrizioni, ospiti, ospiti in classifica, manutenzione (entra solo
   l'admin), avviso in cima a ogni pagina, messaggio della pagina d'ingresso, scacchiera
   predefinita per i nuovi giocatori; copia di sicurezza dei dati in JSON.
+- **Azzeramenti**, per un giocatore (scheda Accessi) o per tutta la piattaforma (Regolazioni).
+  Si sceglie che cosa azzerare: punteggio e statistiche, enigmi, aperture, archivio delle
+  partite; i traguardi seguono la voce a cui appartengono. Senza toccare l'archivio, le
+  partite restano ma non si contano più. Si conferma scrivendo «AZZERA», e prima il server
+  salva da solo una copia dei dati in JSON nella cartella `copie/` accanto al database.
 - **Registro** di tutte le azioni fatte dal pannello.
 
 ## Anche sul telefono

@@ -24,6 +24,7 @@ import {
   adminUsers,
   type AdminUser,
 } from "@/lib/server/admin";
+import { adminReset, type ResetPart } from "@/lib/server/reset";
 import type { SiteSettings } from "@/lib/server/settings";
 
 type Tab =
@@ -375,6 +376,7 @@ function Users({ meId }: { meId: string }) {
   const [filter, setFilter] = useState<"tutti" | "account" | "ospiti" | "esclusi">("account");
   const [search, setSearch] = useState("");
   const [message, setMessage] = useState<string | null>(null);
+  const [resetting, setResetting] = useState<string | null>(null);
   const q = useQuery({
     queryKey: ["admin", "users"],
     queryFn: () => unwrap(adminUsers()),
@@ -535,6 +537,12 @@ function Users({ meId }: { meId: string }) {
                     <Small onClick={() => run(u, "disconnect")} disabled={!u.sessions}>
                       Scollega
                     </Small>
+                    <Small
+                      aria-expanded={resetting === u.id}
+                      onClick={() => setResetting(resetting === u.id ? null : u.id)}
+                    >
+                      Azzera…
+                    </Small>
                     {u.id !== meId ? (
                       <>
                         {!u.isAnonymous ? (
@@ -557,6 +565,13 @@ function Users({ meId }: { meId: string }) {
                       </>
                     ) : null}
                   </div>
+                  {resetting === u.id ? (
+                    <ResetForm
+                      userId={u.id}
+                      who={u.username ?? u.name}
+                      onClose={() => setResetting(null)}
+                    />
+                  ) : null}
                 </div>
               );
             })}
@@ -565,6 +580,120 @@ function Users({ meId }: { meId: string }) {
       </Section>
       <OwnPassword />
     </div>
+  );
+}
+
+const RESET_PARTS: { id: ResetPart; label: string; hint: string }[] = [
+  {
+    id: "punteggio",
+    label: "Punteggio e statistiche",
+    hint: "Elo a 1200, grafico, vittorie e sconfitte, serie, giorni e traguardi di gioco. Le partite restano in archivio.",
+  },
+  { id: "enigmi", label: "Enigmi", hint: "Punteggio, serie, enigmi risolti e relativi traguardi." },
+  { id: "aperture", label: "Aperture", hint: "Linee imparate, ripassi e relativi traguardi." },
+  {
+    id: "partite",
+    label: "Archivio delle partite",
+    hint: "Cancella le partite, anche quelle in corso, con le loro analisi. Azzera anche le statistiche.",
+  },
+];
+
+/** Azzeramento per un giocatore (`userId`) o per tutti (`null`). */
+function ResetForm({
+  userId,
+  who,
+  onClose,
+}: {
+  userId: string | null;
+  who: string;
+  onClose?: () => void;
+}) {
+  const qc = useQueryClient();
+  const [parts, setParts] = useState<ResetPart[]>([]);
+  const [word, setWord] = useState("");
+  const everyone = userId === null;
+  const run = useMutation({
+    mutationFn: () =>
+      unwrap(adminReset({ data: { userId, parts, confirm: word.trim().toUpperCase() } })),
+    onSuccess: () => {
+      setParts([]);
+      setWord("");
+      void qc.invalidateQueries();
+    },
+  });
+  const chosen = (id: ResetPart) =>
+    parts.includes(id) || (id === "punteggio" && parts.includes("partite"));
+  const ready = parts.length > 0 && word.trim().toUpperCase() === "AZZERA";
+  return (
+    <form
+      className="space-y-3 rounded-xl border border-bad/40 p-3"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (ready) run.mutate();
+      }}
+    >
+      <div
+        role="group"
+        aria-label={`Che cosa azzerare: ${who}`}
+        className="grid gap-2 sm:grid-cols-2"
+      >
+        {RESET_PARTS.map((p) => (
+          <label
+            key={p.id}
+            className="flex cursor-pointer items-start gap-3 rounded-lg bg-raised/50 p-3"
+          >
+            <input
+              type="checkbox"
+              className="mt-0.5 h-5 w-5 shrink-0 accent-[var(--color-primary)]"
+              checked={chosen(p.id)}
+              disabled={p.id === "punteggio" && parts.includes("partite")}
+              onChange={(e) => {
+                run.reset();
+                setParts(e.target.checked ? [...parts, p.id] : parts.filter((x) => x !== p.id));
+              }}
+            />
+            <span>
+              <span className="block text-sm font-medium">{p.label}</span>
+              <span className="block text-xs text-muted">{p.hint}</span>
+            </span>
+          </label>
+        ))}
+      </div>
+      {!everyone && parts.includes("partite") ? (
+        <p className="text-xs text-muted">
+          Le partite giocate contro un altro giocatore restano in archivio: sono anche sue.
+        </p>
+      ) : null}
+      <p className="text-xs text-muted">
+        Dal pannello non si può annullare. Prima di azzerare, il server salva da solo una copia dei
+        dati.
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <TextInput
+          aria-label="Scrivi AZZERA per confermare"
+          placeholder="Scrivi AZZERA"
+          autoComplete="off"
+          className="max-w-44"
+          value={word}
+          onChange={(e) => setWord(e.target.value)}
+        />
+        <Btn type="submit" kind="danger" disabled={!ready || run.isPending}>
+          {run.isPending ? "Azzero…" : everyone ? "Azzera per tutti" : `Azzera ${who}`}
+        </Btn>
+        {onClose ? (
+          <Btn type="button" kind="ghost" onClick={onClose}>
+            Chiudi
+          </Btn>
+        ) : null}
+      </div>
+      <p role="status" className="text-sm">
+        {run.isSuccess ? (
+          <span className="text-good">Azzerato. Copia salvata: {run.data.copy}</span>
+        ) : run.error ? (
+          <span className="text-bad">{run.error.message}</span>
+        ) : null}
+      </p>
+    </form>
   );
 }
 
@@ -1163,12 +1292,19 @@ function Settings() {
       </div>
       <Section title="Manutenzione dei dati">
         <p className="text-sm text-muted">
-          Scarica una copia di account, profili, punteggi, partite e traguardi in JSON. Password e
-          sessioni non sono incluse.
+          Scarica una copia di account, profili, punteggi, partite, traguardi, enigmi e aperture in
+          JSON. Password e sessioni non sono incluse.
         </p>
         <Btn kind="ghost" disabled={backup.isPending} onClick={() => backup.mutate()}>
           {backup.isPending ? "Preparo la copia…" : "Copia di sicurezza"}
         </Btn>
+      </Section>
+      <Section title="Azzera tutta la piattaforma">
+        <p className="text-sm text-muted">
+          Vale per tutti, ospiti compresi. Account, password e aspetto del tavolo restano. Per un
+          solo giocatore c’è «Azzera…» nella scheda Accessi.
+        </p>
+        <ResetForm userId={null} who="tutti" />
       </Section>
     </div>
   );

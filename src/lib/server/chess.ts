@@ -245,7 +245,8 @@ async function writePosition(
 
 async function ratedCount(sql: Sql, uid: string): Promise<number> {
   const rows =
-    await sql<Row>`select count(*) as n from games where rated and status = 'finished' and (white_user_id = ${uid} or black_user_id = ${uid})`;
+    await sql<Row>`select count(*) as n from games where rated and status = 'finished' and (white_user_id = ${uid} or black_user_id = ${uid})
+      and finished_at > coalesce((select stats_since from profiles where user_id = ${uid}), '-infinity'::timestamptz)`;
   return num(rows[0]?.n);
 }
 
@@ -433,7 +434,8 @@ export const getLeaderboard = createServerFn({ method: "GET" })
       from profiles p
       left join "user" u on u.id = p.user_id
       left join puzzle_profile z on z.user_id = p.user_id
-      left join games g on g.white_user_id = p.user_id or g.black_user_id = p.user_id
+      left join games g on (g.white_user_id = p.user_id or g.black_user_id = p.user_id)
+        and g.finished_at > coalesce(p.stats_since, '-infinity'::timestamptz)
       where ${showGuests} or not coalesce(u."isAnonymous", false)
       group by p.user_id, p.display_name, p.rating, p.rd, p.peak_rating
       order by p.rating desc, games desc
@@ -470,7 +472,9 @@ export const getGrowth = createServerFn({ method: "GET" })
     const history =
       await sql<Row>`select id, rating, delta, created_at from rating_points where user_id = ${context.userId} order by id asc limit 500`;
     const openings = await sql<Row>`select opening, count(*) as n from games
-      where opening is not null and status = 'finished' and (
+      where opening is not null and status = 'finished'
+      and greatest(created_at, coalesce(finished_at, created_at)) > coalesce((select stats_since from profiles where user_id = ${context.userId}), '-infinity'::timestamptz)
+      and (
         white_user_id = ${context.userId} or black_user_id = ${context.userId} or (owner_id = ${context.userId} and mode in ('local', 'import'))
       )
       group by opening order by n desc limit 6`;
