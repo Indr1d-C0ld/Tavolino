@@ -552,15 +552,15 @@ export const adminStats = createServerFn({ method: "GET" })
     const count = (rows: Row[]) =>
       rows.map((r) => ({ label: String(r.label ?? "—"), n: num(r.n) }));
     const modes =
-      await sql<Row>`select mode as label, count(*) as n from games where greatest(created_at, coalesce(finished_at, created_at)) > ${since}::timestamptz group by mode order by n desc`;
+      await sql<Row>`select mode as label, count(*) as n from games where greatest(created_at, coalesce(finished_at, created_at)) > ${since}::timestamptz and coalesce(result_reason, '') <> 'annullata dall''amministratore' group by mode order by n desc`;
     const buckets =
-      await sql<Row>`select time_bucket as label, count(*) as n from games where greatest(created_at, coalesce(finished_at, created_at)) > ${since}::timestamptz group by time_bucket order by n desc`;
+      await sql<Row>`select time_bucket as label, count(*) as n from games where greatest(created_at, coalesce(finished_at, created_at)) > ${since}::timestamptz and coalesce(result_reason, '') <> 'annullata dall''amministratore' group by time_bucket order by n desc`;
     const results =
-      await sql<Row>`select coalesce(result_reason, 'in corso') as label, count(*) as n from games where greatest(created_at, coalesce(finished_at, created_at)) > ${since}::timestamptz group by 1 order by n desc limit 12`;
+      await sql<Row>`select coalesce(result_reason, 'in corso') as label, count(*) as n from games where greatest(created_at, coalesce(finished_at, created_at)) > ${since}::timestamptz and coalesce(result_reason, '') <> 'annullata dall''amministratore' group by 1 order by n desc limit 12`;
     const openings =
-      await sql<Row>`select opening as label, count(*) as n from games where opening is not null and greatest(created_at, coalesce(finished_at, created_at)) > ${since}::timestamptz group by opening order by n desc limit 12`;
+      await sql<Row>`select opening as label, count(*) as n from games where opening is not null and greatest(created_at, coalesce(finished_at, created_at)) > ${since}::timestamptz and coalesce(result_reason, '') <> 'annullata dall''amministratore' group by opening order by n desc limit 12`;
     const hoursRows =
-      await sql<Row>`select finished_hour as h, count(*) as n from games where finished_hour is not null and greatest(created_at, coalesce(finished_at, created_at)) > ${since}::timestamptz group by finished_hour`;
+      await sql<Row>`select finished_hour as h, count(*) as n from games where finished_hour is not null and greatest(created_at, coalesce(finished_at, created_at)) > ${since}::timestamptz and coalesce(result_reason, '') <> 'annullata dall''amministratore' group by finished_hour`;
     const hours = Array.from({ length: 24 }, () => 0);
     for (const r of hoursRows) if (num(r.h, -1) >= 0 && num(r.h) < 24) hours[num(r.h)] = num(r.n);
     const ratings =
@@ -569,16 +569,16 @@ export const adminStats = createServerFn({ method: "GET" })
         count(*) filter (where (white_user_id is not null and result = '1-0') or (black_user_id is not null and result = '0-1')) as wins,
         count(*) filter (where result = '1/2-1/2') as draws,
         count(*) filter (where (white_user_id is not null and result = '0-1') or (black_user_id is not null and result = '1-0')) as losses
-      from games where mode = 'engine' and status = 'finished' and engine_level is not null and greatest(created_at, coalesce(finished_at, created_at)) > ${since}::timestamptz
+      from games where mode = 'engine' and status = 'finished' and engine_level is not null and greatest(created_at, coalesce(finished_at, created_at)) > ${since}::timestamptz and coalesce(result_reason, '') <> 'annullata dall''amministratore'
       group by engine_level order by engine_level`;
     const top = await sql<Row>`select p.display_name as name, p.rating,
-        (select count(*) from games g where g.status = 'finished' and g.finished_at > coalesce(p.stats_since, '-infinity'::timestamptz) and (g.white_user_id = p.user_id or g.black_user_id = p.user_id)) as games
+        (select count(*) from games g where g.status = 'finished' and g.finished_at > coalesce(p.stats_since, '-infinity'::timestamptz) and coalesce(g.result_reason, '') <> 'annullata dall''amministratore' and (g.white_user_id = p.user_id or g.black_user_id = p.user_id)) as games
       from profiles p order by games desc, p.rating desc limit 10`;
     const [a] = await sql<Row>`select count(*) filter (where analysis is not null) as analyzed,
         avg(nullif(coalesce(accuracy_white, 0) + coalesce(accuracy_black, 0), 0) /
           nullif((accuracy_white is not null)::int + (accuracy_black is not null)::int, 0)) as acc,
         avg(move_count) filter (where status = 'finished') as moves
-      from games where greatest(created_at, coalesce(finished_at, created_at)) > ${since}::timestamptz`;
+      from games where greatest(created_at, coalesce(finished_at, created_at)) > ${since}::timestamptz and coalesce(result_reason, '') <> 'annullata dall''amministratore'`;
     const [pz] = await sql<Row>`select coalesce(sum(solved), 0) as solved,
         coalesce(sum(failed), 0) as failed, count(*) as players from puzzle_profile`;
     const [op] =

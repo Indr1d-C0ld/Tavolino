@@ -181,8 +181,8 @@ solo l'interfaccia. Sette schede:
   motivo e scadenza) o riammetti, dai o togli il ruolo admin, elimina, nota privata.
 - **Connessioni**: sessioni aperte con indirizzo, dispositivo e ultima attività, da
   chiudere una per una o tutte insieme; registro degli accessi riusciti e falliti.
-- **Partite**: quelle in corso e le ultime concluse, da aprire, annullare senza assegnare
-  punti o eliminare.
+- **Partite**: quelle in corso e le ultime concluse, da aprire, annullare (niente punti, e non
+  contano nelle statistiche) o eliminare.
 - **Statistiche**: tipi di partita, cadenze, come finiscono, aperture, distribuzione dei
   punteggi, risultati contro il motore livello per livello, orari di gioco.
 - **Regolazioni**: iscrizioni, ospiti, ospiti in classifica, manutenzione (entra solo

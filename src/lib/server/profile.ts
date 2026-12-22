@@ -102,6 +102,8 @@ select
   count(*) filter (where g.status = 'finished' and g.finished_hour >= 5 and g.finished_hour <= 8 and g.mode <> 'import' and (g.white_user_id = me.uid or g.black_user_id = me.uid or g.owner_id = me.uid)) as morning
 from games g, me
 where greatest(g.created_at, coalesce(g.finished_at, g.created_at)) > me.since
+  -- le partite annullate dal pannello non sono state giocate
+  and coalesce(g.result_reason, '') <> 'annullata dall''amministratore'
   and (g.white_user_id = me.uid or g.black_user_id = me.uid or (g.owner_id = me.uid and g.mode in ('local', 'import')))`;
 
 export async function loadSnap(

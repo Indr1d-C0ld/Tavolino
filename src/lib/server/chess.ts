@@ -473,6 +473,7 @@ export const getGrowth = createServerFn({ method: "GET" })
       await sql<Row>`select id, rating, delta, created_at from rating_points where user_id = ${context.userId} order by id asc limit 500`;
     const openings = await sql<Row>`select opening, count(*) as n from games
       where opening is not null and status = 'finished'
+      and coalesce(result_reason, '') <> 'annullata dall''amministratore'
       and greatest(created_at, coalesce(finished_at, created_at)) > coalesce((select stats_since from profiles where user_id = ${context.userId}), '-infinity'::timestamptz)
       and (
         white_user_id = ${context.userId} or black_user_id = ${context.userId} or (owner_id = ${context.userId} and mode in ('local', 'import'))
