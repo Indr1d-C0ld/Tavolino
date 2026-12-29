@@ -17,6 +17,7 @@ import { Route as ClassificaRouteImport } from './routes/classifica'
 import { Route as CrescitaRouteImport } from './routes/crescita'
 import { Route as EnigmiRouteImport } from './routes/enigmi'
 import { Route as LoginRouteImport } from './routes/login'
+import { Route as ApiCopiaRouteImport } from './routes/api/copia'
 import { Route as ApiStatoRouteImport } from './routes/api/stato'
 import { Route as PartitaIdRouteImport } from './routes/partita.$id'
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
@@ -61,6 +62,11 @@ const LoginRoute = LoginRouteImport.update({
   path: '/login',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiCopiaRoute = ApiCopiaRouteImport.update({
+  id: '/api/copia',
+  path: '/api/copia',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiStatoRoute = ApiStatoRouteImport.update({
   id: '/api/stato',
   path: '/api/stato',
@@ -86,6 +92,7 @@ export interface FileRoutesByFullPath {
   '/crescita': typeof CrescitaRoute
   '/enigmi': typeof EnigmiRoute
   '/login': typeof LoginRoute
+  '/api/copia': typeof ApiCopiaRoute
   '/api/stato': typeof ApiStatoRoute
   '/partita/$id': typeof PartitaIdRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -99,6 +106,7 @@ export interface FileRoutesByTo {
   '/crescita': typeof CrescitaRoute
   '/enigmi': typeof EnigmiRoute
   '/login': typeof LoginRoute
+  '/api/copia': typeof ApiCopiaRoute
   '/api/stato': typeof ApiStatoRoute
   '/partita/$id': typeof PartitaIdRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -113,6 +121,7 @@ export interface FileRoutesById {
   '/crescita': typeof CrescitaRoute
   '/enigmi': typeof EnigmiRoute
   '/login': typeof LoginRoute
+  '/api/copia': typeof ApiCopiaRoute
   '/api/stato': typeof ApiStatoRoute
   '/partita/$id': typeof PartitaIdRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -128,6 +137,7 @@ export interface FileRouteTypes {
     | '/crescita'
     | '/enigmi'
     | '/login'
+    | '/api/copia'
     | '/api/stato'
     | '/partita/$id'
     | '/api/auth/$'
@@ -141,6 +151,7 @@ export interface FileRouteTypes {
     | '/crescita'
     | '/enigmi'
     | '/login'
+    | '/api/copia'
     | '/api/stato'
     | '/partita/$id'
     | '/api/auth/$'
@@ -154,6 +165,7 @@ export interface FileRouteTypes {
     | '/crescita'
     | '/enigmi'
     | '/login'
+    | '/api/copia'
     | '/api/stato'
     | '/partita/$id'
     | '/api/auth/$'
@@ -168,6 +180,7 @@ export interface RootRouteChildren {
   CrescitaRoute: typeof CrescitaRoute
   EnigmiRoute: typeof EnigmiRoute
   LoginRoute: typeof LoginRoute
+  ApiCopiaRoute: typeof ApiCopiaRoute
   ApiStatoRoute: typeof ApiStatoRoute
   PartitaIdRoute: typeof PartitaIdRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
@@ -231,6 +244,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LoginRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/copia': {
+      id: '/api/copia'
+      path: '/api/copia'
+      fullPath: '/api/copia'
+      preLoaderRoute: typeof ApiCopiaRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/stato': {
       id: '/api/stato'
       path: '/api/stato'
@@ -264,6 +284,7 @@ const rootRouteChildren: RootRouteChildren = {
   CrescitaRoute: CrescitaRoute,
   EnigmiRoute: EnigmiRoute,
   LoginRoute: LoginRoute,
+  ApiCopiaRoute: ApiCopiaRoute,
   ApiStatoRoute: ApiStatoRoute,
   PartitaIdRoute: PartitaIdRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,

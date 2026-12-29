@@ -1,0 +1,12 @@
+# Ogni notte alle 4:20 fa partire tavolino-copia.service (installato da deploy/pubblica.sh).
+# Prossima copia: systemctl --user list-timers tavolino-copia.timer
+[Unit]
+Description=Tavolino - copia di sicurezza ogni notte
+
+[Timer]
+OnCalendar=*-*-* 04:20:00
+# Se a quell'ora la macchina era spenta, la copia si fa appena riparte.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Da lanciare SU MELCHIOR, dalla cartella del progetto: bash deploy/pubblica.sh
 # Compila Tavolino, lo copia su Balthasar e riavvia il servizio utente "tavolino".
-# Al primo giro prepara anche cartella, segreto, account iniziali e servizio.
+# Al primo giro prepara anche cartella, segreto, account iniziali, servizio e copie notturne.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 HOST=${TAVOLINO_HOST:-balthasar}
@@ -35,11 +35,11 @@ fi
 
 echo "== Copio l'applicazione"
 rsync -a --delete .output/ "$HOST:$DEST/app/"
-scp -q deploy/tavolino.conf deploy/installa-apache.sh "$HOST:$DEST/"
+scp -q deploy/tavolino.conf deploy/installa-apache.sh deploy/copie.mjs "$HOST:$DEST/"
 
 echo "== Servizio"
-scp -q deploy/tavolino.service "$HOST:.config/systemd/user/tavolino.service"
-ssh "$HOST" "systemctl --user daemon-reload && systemctl --user enable -q tavolino && systemctl --user restart tavolino"
+scp -q deploy/tavolino.service deploy/tavolino-copia.service deploy/tavolino-copia.timer "$HOST:.config/systemd/user/"
+ssh "$HOST" "systemctl --user daemon-reload && systemctl --user enable -q tavolino && systemctl --user restart tavolino && systemctl --user enable -q --now tavolino-copia.timer"
 
 echo "== Controllo"
 for i in $(seq 1 20); do
@@ -50,6 +50,15 @@ for i in $(seq 1 20); do
       echo "   sudo bash ~/$DEST/installa-apache.sh"
     else
       echo "   Online: https://timrouter.dns.army/tavolino/"
+    fi
+    # La prima copia si fa subito: se qualcosa non va lo si scopre adesso, non la notte.
+    if ! ssh "$HOST" "ls ~/$DEST/dati/copie/notturne/tavolino-*.tar.gz >/dev/null 2>&1"; then
+      echo "== Prima copia di sicurezza"
+      if ! ssh "$HOST" "systemctl --user start tavolino-copia"; then
+        echo "!! Copia non riuscita: ssh $HOST journalctl --user -u tavolino-copia -n 20" >&2
+        exit 1
+      fi
+      ssh "$HOST" "cd ~/$DEST && node copie.mjs elenco" | sed 's/^/   /'
     fi
     exit 0
   fi

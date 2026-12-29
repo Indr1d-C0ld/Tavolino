@@ -52,6 +52,8 @@ export async function banco() {
     (await sql`select rating from profiles where user_id = ${`id-${nome}`}`)[0]?.rating;
 
   return {
+    dir,
+    load,
     sql,
     games,
     seats,

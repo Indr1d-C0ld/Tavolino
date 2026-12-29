@@ -1,0 +1,15 @@
+# Copia di sicurezza dei dati di Tavolino (installata da deploy/pubblica.sh).
+# La lancia tavolino-copia.timer ogni notte. A mano: systemctl --user start tavolino-copia
+# Esito: journalctl --user -u tavolino-copia -n 20
+[Unit]
+Description=Tavolino - copia di sicurezza dei dati
+After=tavolino.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Claude/balthasar-tavolino
+ExecStart=/usr/bin/node %h/Claude/balthasar-tavolino/copie.mjs crea
+UMask=0077
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=10min

@@ -306,12 +306,13 @@ Qualche dettaglio:
 - **Stato per il monitoraggio**: `GET /tavolino/api/stato` restituisce in JSON giocatori,
   collegati, partite, allenamento, accessi e regolazioni, ma solo alle richieste fatte dalla macchina
   stessa (senza `X-Forwarded-For`); da fuori risponde 404. Da noi lo legge il bot
-  Telegram del server.
+  Telegram del server. Con la stessa regola `POST /tavolino/api/copia` fa scrivere al servizio una
+  [copia di sicurezza](#copie-di-sicurezza): risponde con il nome del file, mai con i dati.
 
 ```
 src/
   routes/            pagine (tavolo, aperture, enigmi, archivio, partita, crescita, classifica, admin, login)
-    api/             Better Auth e stato per il monitoraggio
+    api/             Better Auth, stato per il monitoraggio, copia di sicurezza
   components/chess/  scacchiera, pezzi, texture, schermata di gioco
   lib/chess/         dominio: temi, livelli, scelta delle mosse, aperture, enigmi, Elo, analisi, motore
   lib/server/        funzioni server (`chess.ts`, `table.ts`, …) e regole delle partite, senza HTTP (`games.ts`, `seats.ts`)
@@ -319,8 +320,8 @@ src/
 migrations/          schema SQL
 scripts/motore/      torneo che misura i livelli, controllo delle aperture
 scripts/enigmi/      generatore di enigmi e risolutore di matti
-scripts/prove/       test delle partite sul codice vero, con un database temporaneo
-deploy/              servizio systemd, proxy Apache, script di pubblicazione
+scripts/prove/       test di partite e copie sul codice vero, con un database temporaneo; prova del ripristino
+deploy/              servizio systemd, proxy Apache, script di pubblicazione, copie notturne e ripristino
 android/             app per Android (Trusted Web Activity con Bubblewrap)
 public/engines/      Stockfish in WebAssembly
 ```
@@ -391,7 +392,62 @@ Apache (`deploy/tavolino.conf`):
 Nella cartella `deploy/` ci sono anche il servizio utente systemd (`tavolino.service`) e
 lo script con cui lo pubblichiamo sul nostro server (`pubblica.sh`): compila, copia, crea
 al primo giro il file con il segreto e riavvia il servizio, senza mai toccare i dati.
-Sono scritti per Balthasar, ma si adattano cambiando host e cartelle.
+Installa anche la copia di sicurezza di ogni notte. Sono scritti per Balthasar, ma si adattano
+cambiando host e cartelle.
+
+## Copie di sicurezza
+
+Ogni notte alle 4:20 un timer systemd dell'utente, senza sudo, fa una copia completa del
+database: account (con le impronte delle password) e sessioni, partite, punteggi, allenamento,
+regolazioni. Se a quell'ora la macchina era spenta, la copia si fa quando riparte. Le copie
+stanno accanto al database, in `dati/copie/notturne/`, leggibili solo dall'utente del servizio
+(cartella 700, file 600).
+
+- **Il tavolo non si ferma.** PGlite è una cartella di file aperta da un solo processo: copiarla
+  da fuori a servizio acceso può prendere una scrittura a metà. Fermare il servizio ogni notte
+  la metterebbe al sicuro, ma interromperebbe chi gioca e, se poi non ripartisse, il tavolo
+  resterebbe spento fino al mattino. La copia la fa quindi il processo stesso, dentro una
+  transazione: le altre richieste aspettano circa un secondo e poi proseguono.
+- **Ogni copia viene riaperta.** Prende il suo nome solo dopo che un secondo processo l'ha aperta
+  e letta tutta, ritrovando in ogni tabella le righe contate dal servizio.
+- **Ne restano 7 giornaliere e 4 settimanali**: l'ultima di ognuno degli ultimi sette giorni e
+  l'ultima di ognuna delle quattro settimane precedenti. Le vecchie si buttano solo dopo una
+  copia riuscita: se le copie si fermano, quelle che ci sono non scadono. Per tenerne una per
+  sempre basta cambiarle nome.
+
+```bash
+systemctl --user list-timers tavolino-copia.timer   # quando tocca alla prossima
+journalctl --user -u tavolino-copia -n 20           # com'è andata l'ultima
+systemctl --user start tavolino-copia               # una copia adesso, per esempio prima di aggiornare
+```
+
+### Ripristinare
+
+Sul server, nella cartella del servizio (da noi `~/Claude/balthasar-tavolino`):
+
+```bash
+node copie.mjs elenco                # le copie che ci sono
+node copie.mjs verifica ultima       # apre l'ultima e dice che cosa c'è dentro, senza toccare niente
+node copie.mjs ripristina ultima     # oppure il nome di una copia, o il percorso di un file
+```
+
+`ripristina` apre la copia in una cartella nuova mentre il tavolo è ancora acceso e chiede di
+scrivere «RIPRISTINA». Poi ferma il servizio, scambia le cartelle, lo riaccende e aspetta che
+risponda. **Quel che è successo dopo la copia sparisce dal tavolo**, ma i dati di prima non si
+cancellano: restano accanto, in `pglite.prima-del-ripristino-…`, e se il tavolo non riparte
+tornano al loro posto da soli. Una copia fatta con una versione più vecchia va bene: le migrazioni
+che mancano si applicano all'avvio.
+
+Se si riparte da una macchina nuova, prima si pubblica il tavolo, poi si dà a `ripristina` il
+percorso della copia. Il file `tavolino.env` non è nella copia: con un `BETTER_AUTH_SECRET` nuovo
+le password valgono ancora, ma ognuno deve rientrare.
+
+La procedura si prova in locale con dati finti, in una cartella temporanea: accende l'app, fa la
+copia, rovina il database, lo ripristina e confronta ogni riga di ogni tabella.
+
+```bash
+npm run build && node scripts/prove/ripristino.mjs
+```
 
 ## Limiti noti
 
@@ -410,6 +466,9 @@ Sono scritti per Balthasar, ma si adattano cambiando host e cartelle.
   tempi di quelle partite li manda il dispositivo. Chi sa usare gli strumenti del browser può
   gonfiarsi il punteggio; fra due persone no.
 - **L'archivio** mostra le ultime 60 partite.
+- **Le copie notturne stanno sullo stesso disco del database**: salvano da un errore o da un
+  database rovinato, non dalla rottura del disco. Per quello `dati/copie/` va copiata anche su
+  un'altra macchina.
 - **Con un Postgres vero** (`DATABASE_URL`) le transazioni non sono state provate: noi usiamo
   PGlite.
 - **Le partite a distanza** si aggiornano interrogando il server ogni poco più di un
