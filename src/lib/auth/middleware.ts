@@ -19,7 +19,14 @@ export const authMiddleware = createMiddleware({ type: "function" }).server(asyn
   }
   const meta = requestMeta();
   void touchPresence(user.id, meta.ip, meta.userAgent);
-  return next({ context: { userId: user.id, isAdmin: user.isAdmin } });
+  return next({
+    context: {
+      userId: user.id,
+      sessionId: user.sessionId,
+      isAnonymous: user.isAnonymous,
+      isAdmin: user.isAdmin,
+    },
+  });
 });
 
 /** Come `authMiddleware`, ma solo per l'admin: tutti gli altri ricevono 403. */

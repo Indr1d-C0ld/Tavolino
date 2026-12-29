@@ -72,7 +72,9 @@ export default defineConfig(({ command, isPreview }) => ({
   base,
   define: { __TAVOLINO_BUILD__: JSON.stringify(buildStamp()) },
   server: {
-    host: "0.0.0.0",
+    // Solo questa macchina: un server di sviluppo aperto alla rete è una porta sul computer
+    // (GHSA-p4f5-76q4-ffq7). Per provare da un telefono si usa la build.
+    host: "127.0.0.1",
     port: 8080,
     strictPort: true,
   },
@@ -99,6 +101,15 @@ export default defineConfig(({ command, isPreview }) => ({
             // dal server di casa scaricarlo può richiedere quasi un minuto.
             compressPublicAssets: { gzip: true, brotli: true },
             routeRules: {
+              // Qui si scrivono password: il sito non si lascia incorniciare da altri.
+              "/**": {
+                headers: {
+                  "content-security-policy": "frame-ancestors 'self'",
+                  "x-frame-options": "SAMEORIGIN",
+                  "x-content-type-options": "nosniff",
+                  "referrer-policy": "strict-origin-when-cross-origin",
+                },
+              },
               // Nitro antepone da solo il prefisso (baseURL)
               "/engines/**": {
                 headers: { "cache-control": "public, max-age=2592000, immutable" },

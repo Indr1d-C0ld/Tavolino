@@ -74,7 +74,7 @@ export const adminOverview = createServerFn({ method: "GET" })
       );
     const [s] = await sql<Row>`select count(*) as n from session where "expiresAt" > now()`;
     const [a] = await sql<Row>`select
-      count(*) filter (where kind = 'fallito') as failed,
+      count(*) filter (where kind in ('fallito', 'tavolo fallito', 'tavolo bloccato')) as failed,
       count(*) filter (where kind = 'accesso') as logins
       from access_log where at > now() - interval '24 hours'`;
     const [g] = await sql<Row>`select count(*) as total,
@@ -427,7 +427,9 @@ export const adminAccessLog = createServerFn({ method: "GET" })
       from access_log a
       left join "user" u on u.id = a.user_id
       left join profiles p on p.user_id = a.user_id
-      where (${kind}::text is null or a.kind = ${kind})
+      where (${kind}::text is null or a.kind = ${kind}
+        or (${kind} = 'fallito' and a.kind in ('tavolo fallito', 'tavolo bloccato'))
+        or (${kind} = 'accesso' and a.kind = 'tavolo'))
       order by a.at desc limit 300`;
     return {
       ok: true,

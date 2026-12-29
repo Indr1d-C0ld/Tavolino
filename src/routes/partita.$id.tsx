@@ -62,6 +62,10 @@ function Review({ id }: { id: number }) {
   const fenAt = (n: number) =>
     !game ? START_FEN : n === 0 ? game.initialFen : game.moves[n - 1]?.fen || game.fen;
   const fen = fenAt(index);
+  // L'admin apre dal pannello anche le partite altrui: le guarda, non le analizza né le gioca.
+  const mine = Boolean(
+    game && me && [game.ownerId, game.whiteUserId, game.blackUserId].includes(me.userId),
+  );
   const black = Boolean(game && me && game.blackUserId === me.userId);
   const orientation = black !== flipped ? "black" : "white";
 
@@ -195,8 +199,8 @@ function Review({ id }: { id: number }) {
               ))}
             </dl>
           ) : null}
-          {game.status === "playing" || game.status === "waiting" ? (
-            <Link to="/" search={{ partita: String(game.id) }} className="text-sm text-primary">
+          {!mine ? null : game.status === "playing" || game.status === "waiting" ? (
+            <Link to="/" search={{ partita: game.id }} className="text-sm text-primary">
               Torna a giocare
             </Link>
           ) : (

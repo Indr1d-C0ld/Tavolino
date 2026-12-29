@@ -1,7 +1,9 @@
 import { createServerFn } from "@tanstack/react-start";
 import { Chess } from "chess.js";
-import { getSql, type Sql } from "@/lib/db";
+import { getSql } from "@/lib/db";
 import { authMiddleware } from "@/lib/auth/middleware";
+import * as games from "./games";
+import type { GameDTO, Ok } from "./games";
 import { readSettings } from "./settings";
 import {
   asJson,
@@ -10,83 +12,27 @@ import {
   loadSnap,
   num,
   numOrNull,
-  str,
   syncAchievements,
   type Row,
 } from "./profile";
 import {
   ACHIEVEMENTS,
   START_FEN,
-  bucketOf,
   buildPgn,
   detectOpening,
   factsOf,
-  levelById,
   outcomeOf,
   parseResultHeader,
-  playUci,
-  rate,
-  replay,
-  resultLabel,
   sanitizePrefs,
-  scoreFor,
   splitPgn,
   summarizeAnalysis,
-  timeControlTag,
   turnOf,
-  validDate,
-  type GameStatus,
-  type Mode,
   type PlyNote,
   type Prefs,
-  type Result,
   type StoredMove,
 } from "@/lib/chess/domain";
 
-export type Ok<T> = { ok: true; data: T } | { ok: false; error: string };
-
-export type GameDTO = {
-  id: number;
-  ownerId: string;
-  whiteUserId: string | null;
-  blackUserId: string | null;
-  whiteName: string;
-  blackName: string;
-  mode: Mode;
-  status: GameStatus;
-  result: string | null;
-  resultReason: string | null;
-  rated: boolean;
-  initialMs: number | null;
-  incrementMs: number;
-  bucket: string;
-  whiteMs: number | null;
-  blackMs: number | null;
-  clockAt: number | null;
-  engineLevel: number | null;
-  engineRating: number | null;
-  initialFen: string;
-  fen: string;
-  moves: StoredMove[];
-  pgn: string;
-  opening: string | null;
-  moveCount: number;
-  accuracyWhite: number | null;
-  accuracyBlack: number | null;
-  blundersWhite: number | null;
-  blundersBlack: number | null;
-  mistakesWhite: number | null;
-  mistakesBlack: number | null;
-  analysis: PlyNote[] | null;
-  roomCode: string | null;
-  drawOffer: string | null;
-  whiteBefore: number | null;
-  blackBefore: number | null;
-  whiteDelta: number | null;
-  blackDelta: number | null;
-  createdAt: string;
-  finishedAt: string | null;
-};
+export type { GameDTO, Ok };
 
 export type MeDTO = {
   userId: string;
@@ -101,67 +47,6 @@ export type MeDTO = {
   unlocked: string[];
 };
 
-function asMoves(v: unknown): StoredMove[] {
-  const parsed = asJson<unknown>(v, []);
-  return Array.isArray(parsed) ? (parsed as StoredMove[]) : [];
-}
-function asPlies(v: unknown): PlyNote[] | null {
-  if (v == null) return null;
-  const parsed = asJson<unknown>(v, null);
-  return Array.isArray(parsed) ? (parsed as PlyNote[]) : null;
-}
-
-function mapGame(row: Row, slim = false): GameDTO {
-  const mode = String(row.mode) as Mode;
-  const status = String(row.status) as GameStatus;
-  return {
-    id: num(row.id),
-    ownerId: String(row.owner_id),
-    whiteUserId: str(row.white_user_id),
-    blackUserId: str(row.black_user_id),
-    whiteName: String(row.white_name),
-    blackName: String(row.black_name),
-    mode,
-    status,
-    result: str(row.result),
-    resultReason: str(row.result_reason),
-    rated: Boolean(row.rated),
-    initialMs: numOrNull(row.time_initial_ms),
-    incrementMs: num(row.time_increment_ms),
-    bucket: String(row.time_bucket ?? "none"),
-    whiteMs: numOrNull(row.white_ms),
-    blackMs: numOrNull(row.black_ms),
-    clockAt: numOrNull(row.clock_at_ms),
-    engineLevel: numOrNull(row.engine_level),
-    engineRating: numOrNull(row.engine_rating),
-    initialFen: slim ? START_FEN : String(row.initial_fen),
-    fen: String(row.fen),
-    moves: slim ? [] : asMoves(row.moves),
-    pgn: slim ? "" : String(row.pgn ?? ""),
-    opening: str(row.opening),
-    moveCount: num(row.move_count),
-    accuracyWhite: numOrNull(row.accuracy_white),
-    accuracyBlack: numOrNull(row.accuracy_black),
-    blundersWhite: numOrNull(row.blunders_white),
-    blundersBlack: numOrNull(row.blunders_black),
-    mistakesWhite: numOrNull(row.mistakes_white),
-    mistakesBlack: numOrNull(row.mistakes_black),
-    analysis: slim ? null : asPlies(row.analysis),
-    roomCode: str(row.room_code),
-    drawOffer: str(row.draw_offer),
-    whiteBefore: numOrNull(row.white_rating_before),
-    blackBefore: numOrNull(row.black_rating_before),
-    whiteDelta: numOrNull(row.white_rating_delta),
-    blackDelta: numOrNull(row.black_rating_delta),
-    createdAt: iso(row.created_at) ?? "",
-    finishedAt: iso(row.finished_at),
-  };
-}
-
-function involved(row: Row, uid: string): boolean {
-  return row.owner_id === uid || row.white_user_id === uid || row.black_user_id === uid;
-}
-
 function meFrom(row: Row, unlocked: string[]): MeDTO {
   return {
     userId: String(row.user_id),
@@ -175,207 +60,6 @@ function meFrom(row: Row, unlocked: string[]): MeDTO {
     prefs: sanitizePrefs(asJson(row.prefs, {})),
     unlocked,
   };
-}
-
-async function touchDay(sql: Sql, uid: string, playedOn: string | null) {
-  if (!playedOn || !validDate(playedOn)) return;
-  const rows =
-    await sql<Row>`select last_played_on, play_days from profiles where user_id = ${uid}`;
-  const row = rows[0];
-  if (!row) return;
-  if (str(row.last_played_on) === playedOn) return;
-  await sql`update profiles set play_days = play_days + 1, last_played_on = ${playedOn} where user_id = ${uid}`;
-}
-
-function participants(row: Row): string[] {
-  const ids = new Set<string>();
-  if (row.white_user_id) ids.add(String(row.white_user_id));
-  if (row.black_user_id) ids.add(String(row.black_user_id));
-  if (row.mode === "local" || row.mode === "import") ids.add(String(row.owner_id));
-  return [...ids];
-}
-
-async function loadGame(sql: Sql, id: number): Promise<Row | null> {
-  const rows = await sql<Row>`select * from games where id = ${id}`;
-  return rows[0] ?? null;
-}
-
-function pgnOf(row: Row, moves: StoredMove[], result: string | null): string {
-  return buildPgn({
-    initialFen: String(row.initial_fen),
-    white: String(row.white_name),
-    black: String(row.black_name),
-    result,
-    moves,
-    time: timeControlTag(numOrNull(row.time_initial_ms), num(row.time_increment_ms)),
-  });
-}
-
-async function writePosition(
-  sql: Sql,
-  row: Row,
-  moves: StoredMove[],
-  clocks: { whiteMs: number | null; blackMs: number | null; clockAt: number | null },
-  drawOffer: string | null,
-) {
-  const chess = replay(String(row.initial_fen), moves);
-  const facts = factsOf(chess);
-  const opening = facts.sans.length ? detectOpening(facts.sans) : null;
-  const fen = chess.fen();
-  const pgn = pgnOf(row, moves, str(row.result));
-  const updated = await sql<Row>`update games set
-    fen = ${fen},
-    moves = ${JSON.stringify(moves)}::jsonb,
-    pgn = ${pgn},
-    opening = ${opening},
-    move_count = ${facts.plies},
-    promo = ${facts.promotions},
-    underpromo = ${facts.under},
-    ep = ${facts.ep},
-    castles = ${facts.castles},
-    mate_piece = ${facts.matePiece},
-    white_ms = ${clocks.whiteMs},
-    black_ms = ${clocks.blackMs},
-    clock_at_ms = ${clocks.clockAt},
-    draw_offer = ${drawOffer}
-    where id = ${num(row.id)}
-    returning *`;
-  return { row: updated[0], chess, facts };
-}
-
-async function ratedCount(sql: Sql, uid: string): Promise<number> {
-  const rows =
-    await sql<Row>`select count(*) as n from games where rated and status = 'finished' and (white_user_id = ${uid} or black_user_id = ${uid})
-      and finished_at > coalesce((select stats_since from profiles where user_id = ${uid}), '-infinity'::timestamptz)`;
-  return num(rows[0]?.n);
-}
-
-async function finalize(
-  sql: Sql,
-  row: Row,
-  result: Result,
-  reason: string,
-  hour: number | null,
-  playedOn: string | null,
-  clocks?: { whiteMs: number | null; blackMs: number | null },
-) {
-  const id = num(row.id);
-  const moves = asMoves(row.moves);
-  const pgn = buildPgn({
-    initialFen: String(row.initial_fen),
-    white: String(row.white_name),
-    black: String(row.black_name),
-    result,
-    moves,
-    time: timeControlTag(numOrNull(row.time_initial_ms), num(row.time_increment_ms)),
-  });
-  let whiteDelta: number | null = null;
-  let blackDelta: number | null = null;
-  const rated = Boolean(row.rated);
-  const whiteId = str(row.white_user_id);
-  const blackId = str(row.black_user_id);
-  const whiteProfile = whiteId ? await ensureProfile(sql, whiteId) : null;
-  const blackProfile = blackId ? await ensureProfile(sql, blackId) : null;
-  const whiteRating = whiteProfile ? num(whiteProfile.rating, 1200) : num(row.engine_rating, 1200);
-  const blackRating = blackProfile ? num(blackProfile.rating, 1200) : num(row.engine_rating, 1200);
-  const plans: { uid: string; opp: number; score: number; color: "w" | "b" }[] = [];
-  if (rated && whiteId)
-    plans.push({ uid: whiteId, opp: blackRating, score: scoreFor("w", result), color: "w" });
-  if (rated && blackId)
-    plans.push({ uid: blackId, opp: whiteRating, score: scoreFor("b", result), color: "b" });
-  const gamesBefore = new Map<string, number>();
-  for (const plan of plans) {
-    if (!gamesBefore.has(plan.uid)) gamesBefore.set(plan.uid, await ratedCount(sql, plan.uid));
-  }
-  await sql`update games set
-    status = 'finished',
-    result = ${result},
-    result_reason = ${reason},
-    pgn = ${pgn},
-    finished_at = now(),
-    finished_hour = ${hour},
-    played_on = ${playedOn},
-    white_ms = ${clocks?.whiteMs ?? numOrNull(row.white_ms)},
-    black_ms = ${clocks?.blackMs ?? numOrNull(row.black_ms)},
-    draw_offer = ${null}
-    where id = ${id}`;
-  for (const plan of plans) {
-    const profile = plan.color === "w" ? whiteProfile : blackProfile;
-    if (!profile) continue;
-    const before = num(profile.rating, 1200);
-    const computed = rate(before, plan.opp, plan.score, gamesBefore.get(plan.uid) ?? 0);
-    const win = plan.score === 1;
-    const streak = win ? num(profile.current_streak) + 1 : 0;
-    const best = Math.max(num(profile.best_streak), streak);
-    const peak = Math.max(num(profile.peak_rating, before), computed.next);
-    const rd = Math.max(45, Math.round(num(profile.rd, 220) * 0.94));
-    await sql`update profiles set rating = ${computed.next}, rd = ${rd}, peak_rating = ${peak}, current_streak = ${streak}, best_streak = ${best} where user_id = ${plan.uid}`;
-    await sql`insert into rating_points (user_id, rating, delta, game_id) values (${plan.uid}, ${computed.next}, ${computed.delta}, ${id})`;
-    if (plan.color === "w") whiteDelta = computed.delta;
-    else blackDelta = computed.delta;
-  }
-  if (whiteDelta != null || blackDelta != null) {
-    await sql`update games set white_rating_delta = ${whiteDelta}, black_rating_delta = ${blackDelta} where id = ${id}`;
-  }
-  const fresh = await loadGame(sql, id);
-  for (const uid of participants(fresh ?? row)) {
-    await touchDay(sql, uid, playedOn);
-    await syncAchievements(sql, uid);
-  }
-  return loadGame(sql, id);
-}
-
-async function expireIfNeeded(
-  sql: Sql,
-  row: Row,
-  hour: number | null,
-  playedOn: string | null,
-): Promise<Row> {
-  if (
-    row.mode !== "online" ||
-    row.status !== "playing" ||
-    row.time_initial_ms == null ||
-    row.clock_at_ms == null
-  )
-    return row;
-  const elapsed = Date.now() - num(row.clock_at_ms);
-  const turn = turnOf(String(row.fen));
-  const remain = (turn === "w" ? num(row.white_ms) : num(row.black_ms)) - elapsed;
-  if (remain > 0) return row;
-  const result: Result = turn === "w" ? "0-1" : "1-0";
-  const clocks = {
-    whiteMs: turn === "w" ? 0 : numOrNull(row.white_ms),
-    blackMs: turn === "b" ? 0 : numOrNull(row.black_ms),
-  };
-  const done = await finalize(sql, row, result, "tempo", hour, playedOn, clocks);
-  return done ?? row;
-}
-
-function roomCode(): string {
-  const alph = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  const bytes = new Uint8Array(6);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes, (b) => alph[b % alph.length]).join("");
-}
-
-function cleanName(value: unknown, fallback: string): string {
-  const name = String(value ?? "")
-    .trim()
-    .slice(0, 24);
-  return name || fallback;
-}
-
-function stampOf(input: { localDate?: unknown; hour?: unknown }): {
-  playedOn: string | null;
-  hour: number | null;
-} {
-  const playedOn =
-    typeof input.localDate === "string" && validDate(input.localDate) ? input.localDate : null;
-  const hour =
-    typeof input.hour === "number" && input.hour >= 0 && input.hour <= 23
-      ? Math.floor(input.hour)
-      : null;
-  return { playedOn, hour };
 }
 
 export const getMe = createServerFn({ method: "GET" })
@@ -512,120 +196,26 @@ export const listGames = createServerFn({ method: "GET" })
     const sql = await getSql();
     const uid = context.userId;
     const rows = await sql<Row>`select * from games
-      where owner_id = ${uid} or white_user_id = ${uid} or black_user_id = ${uid}
+      where (owner_id = ${uid} or white_user_id = ${uid} or black_user_id = ${uid})
+        and not exists (select 1 from hidden_games h where h.user_id = ${uid} and h.game_id = games.id)
       order by id desc limit 60`;
-    return { ok: true, data: rows.map((r) => mapGame(r, true)) };
+    return { ok: true, data: rows.map((r) => games.mapGame(r, true)) };
   });
+
+type When = { localDate?: string; hour?: number };
 
 export const getGame = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
-  .validator((input: { id: number; localDate?: string; hour?: number }) => input)
+  .validator((input: { id: number } & When) => input)
   .handler(async ({ context, data }): Promise<Ok<GameDTO>> => {
-    const sql = await getSql();
-    const row = await loadGame(sql, Number(data.id));
-    if (!row || !involved(row, context.userId)) return { ok: false, error: "Partita non trovata." };
-    const stamp = stampOf(data);
-    const current = await expireIfNeeded(sql, row, stamp.hour, stamp.playedOn);
-    return { ok: true, data: mapGame(current) };
+    return games.readGame(await getSql(), context, Number(data.id), games.stampOf(data));
   });
-
-type CreateInput = {
-  mode: "engine" | "local" | "online";
-  color: "white" | "black" | "random";
-  rated: boolean;
-  initialMs: number | null;
-  incrementMs: number;
-  level: number;
-  guest: string;
-  fen: string;
-};
 
 export const createGame = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
-  .validator((input: CreateInput) => input)
+  .validator((input: games.CreateInput) => input)
   .handler(async ({ context, data }): Promise<Ok<GameDTO>> => {
-    const sql = await getSql();
-    const profile = await ensureProfile(sql, context.userId);
-    const me = String(profile.display_name);
-    if (data.mode !== "engine" && data.mode !== "local" && data.mode !== "online") {
-      return { ok: false, error: "Modalità non valida." };
-    }
-    let fen = START_FEN;
-    if (data.fen && data.fen.trim() && data.fen.trim() !== START_FEN) {
-      try {
-        const chess = new Chess(data.fen.trim());
-        if (chess.isGameOver()) return { ok: false, error: "La posizione è già conclusa." };
-        fen = chess.fen();
-      } catch {
-        return { ok: false, error: "FEN non valido." };
-      }
-    }
-    const initialMs = data.initialMs == null ? null : Math.round(data.initialMs);
-    const incrementMs = Math.round(data.incrementMs || 0);
-    if (initialMs != null && (initialMs < 10_000 || initialMs > 3 * 60 * 60 * 1000)) {
-      return { ok: false, error: "Tempo non valido." };
-    }
-    if (incrementMs < 0 || incrementMs > 180_000)
-      return { ok: false, error: "Incremento non valido." };
-    const level = levelById(data.level || 3);
-    let color: "white" | "black" = data.color === "black" ? "black" : "white";
-    if (data.color === "random") color = Math.random() < 0.5 ? "white" : "black";
-    const guest = cleanName(data.guest, "Ospite");
-    let whiteName = "Bianco";
-    let blackName = "Nero";
-    let whiteId: string | null = null;
-    let blackId: string | null = null;
-    let room: string | null = null;
-    let status: GameStatus = "playing";
-    if (data.mode === "engine") {
-      const opp = `Stockfish · ${level.name}`;
-      if (color === "white") {
-        whiteName = me;
-        blackName = opp;
-        whiteId = context.userId;
-      } else {
-        blackName = me;
-        whiteName = opp;
-        blackId = context.userId;
-      }
-    } else if (data.mode === "local") {
-      whiteName = color === "black" ? guest : me;
-      blackName = color === "black" ? me : guest;
-    } else {
-      status = "waiting";
-      room = roomCode();
-      if (color === "white") {
-        whiteName = me;
-        blackName = "In attesa";
-        whiteId = context.userId;
-      } else {
-        blackName = me;
-        whiteName = "In attesa";
-        blackId = context.userId;
-      }
-    }
-    // Valutata solo dalla posizione iniziale: con una FEN già vinta il punteggio non vorrebbe dire niente.
-    const rated = data.mode !== "local" && fen === START_FEN && Boolean(data.rated);
-    const bucket = bucketOf(initialMs, incrementMs);
-    const rating = num(profile.rating, 1200);
-    const rows = await sql<Row>`insert into games (
-      owner_id, white_user_id, black_user_id, white_name, black_name, mode, status, rated,
-      time_initial_ms, time_increment_ms, time_bucket, white_ms, black_ms, clock_at_ms,
-      engine_level, engine_rating, initial_fen, fen, moves, pgn, room_code,
-      white_rating_before, black_rating_before
-    ) values (
-      ${context.userId}, ${whiteId}, ${blackId}, ${whiteName}, ${blackName}, ${data.mode}, ${status}, ${rated},
-      ${initialMs}, ${incrementMs}, ${bucket}, ${initialMs}, ${initialMs}, ${null},
-      ${data.mode === "engine" ? level.level : null}, ${data.mode === "engine" ? level.rating : null},
-      ${fen}, ${fen}, ${JSON.stringify([])}::jsonb, ${""}, ${room},
-      ${whiteId ? rating : null}, ${blackId ? rating : null}
-    ) returning *`;
-    const game = rows[0];
-    const moves: StoredMove[] = [];
-    const pgn = pgnOf(game, moves, null);
-    const named =
-      await sql<Row>`update games set pgn = ${pgn} where id = ${num(game.id)} returning *`;
-    return { ok: true, data: mapGame(named[0] ?? game) };
+    return games.createGame(await getSql(), context, data);
   });
 
 export const joinRoom = createServerFn({ method: "POST" })
@@ -643,7 +233,7 @@ export const joinRoom = createServerFn({ method: "POST" })
     const game = found[0];
     if (!game) return { ok: false, error: "Nessuna stanza con questo codice." };
     if (game.white_user_id === context.userId || game.black_user_id === context.userId) {
-      return { ok: true, data: mapGame(game) };
+      return { ok: true, data: games.mapGame(game) };
     }
     if (game.status !== "waiting") return { ok: false, error: "La stanza non è più aperta." };
     const name = String(profile.display_name);
@@ -664,235 +254,37 @@ export const joinRoom = createServerFn({ method: "POST" })
         returning *`;
     }
     if (!updated[0]) {
-      const again = await loadGame(sql, num(game.id));
+      const again = await games.loadGame(sql, num(game.id));
       if (
         again &&
         (again.white_user_id === context.userId || again.black_user_id === context.userId)
       ) {
-        return { ok: true, data: mapGame(again) };
+        return { ok: true, data: games.mapGame(again) };
       }
       return { ok: false, error: "La stanza è piena." };
     }
-    return { ok: true, data: mapGame(updated[0]) };
+    return { ok: true, data: games.mapGame(updated[0]) };
   });
-
-type MoveInput = {
-  gameId: number;
-  uci: string;
-  expected: number;
-  whiteMs: number | null;
-  blackMs: number | null;
-  localDate?: string;
-  hour?: number;
-};
 
 export const pushMove = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
-  .validator((input: MoveInput) => input)
+  .validator((input: games.MoveInput & When) => input)
   .handler(async ({ context, data }): Promise<Ok<GameDTO>> => {
-    const sql = await getSql();
-    const row = await loadGame(sql, Number(data.gameId));
-    if (!row || !involved(row, context.userId)) return { ok: false, error: "Partita non trovata." };
-    const stamp = stampOf(data);
-    const live = await expireIfNeeded(sql, row, stamp.hour, stamp.playedOn);
-    if (live.status !== "playing") return { ok: true, data: mapGame(live) };
-    if (num(live.move_count) !== Number(data.expected)) {
-      return { ok: false, error: "La posizione è cambiata. Ricarica la partita." };
-    }
-    const turn = turnOf(String(live.fen));
-    if (live.mode === "online") {
-      const seat = turn === "w" ? live.white_user_id : live.black_user_id;
-      if (seat !== context.userId) return { ok: false, error: "Non è il tuo turno." };
-    } else if (live.owner_id !== context.userId) {
-      return { ok: false, error: "Non puoi muovere in questa partita." };
-    }
-    const moves = asMoves(live.moves);
-    let chess: Chess;
-    try {
-      chess = replay(String(live.initial_fen), moves);
-    } catch {
-      return { ok: false, error: "Partita illeggibile." };
-    }
-    const played = playUci(chess, String(data.uci || ""));
-    if (!played) return { ok: false, error: "Mossa illegale." };
-    let whiteMs = numOrNull(live.white_ms);
-    let blackMs = numOrNull(live.black_ms);
-    let clockAt = numOrNull(live.clock_at_ms);
-    if (live.mode === "online" && live.time_initial_ms != null) {
-      const now = Date.now();
-      const elapsed = clockAt ? now - clockAt : 0;
-      if (turn === "w") whiteMs = num(whiteMs) - elapsed;
-      else blackMs = num(blackMs) - elapsed;
-      if ((whiteMs ?? 0) <= 0 || (blackMs ?? 0) <= 0) {
-        const result: Result = turn === "w" ? "0-1" : "1-0";
-        const done = await finalize(sql, live, result, "tempo", stamp.hour, stamp.playedOn, {
-          whiteMs: turn === "w" ? 0 : whiteMs,
-          blackMs: turn === "b" ? 0 : blackMs,
-        });
-        return { ok: true, data: mapGame(done ?? live) };
-      }
-      if (turn === "w") whiteMs = (whiteMs ?? 0) + num(live.time_increment_ms);
-      else blackMs = (blackMs ?? 0) + num(live.time_increment_ms);
-      clockAt = now;
-    } else if (live.time_initial_ms != null) {
-      whiteMs = data.whiteMs == null ? whiteMs : Math.max(0, Math.round(data.whiteMs));
-      blackMs = data.blackMs == null ? blackMs : Math.max(0, Math.round(data.blackMs));
-      if (turn === "w" && whiteMs != null) whiteMs += num(live.time_increment_ms);
-      if (turn === "b" && blackMs != null) blackMs += num(live.time_increment_ms);
-    }
-    const next: StoredMove = {
-      san: played.san,
-      uci: played.lan,
-      from: played.from,
-      to: played.to,
-      fen: played.after,
-      whiteMs,
-      blackMs,
-    };
-    const all = [...moves, next];
-    const saved = await writePosition(sql, live, all, { whiteMs, blackMs, clockAt }, null);
-    const outcome = outcomeOf(saved.chess);
-    if (!outcome) return { ok: true, data: mapGame(saved.row) };
-    const done = await finalize(
-      sql,
-      saved.row,
-      outcome.result,
-      outcome.reason,
-      stamp.hour,
-      stamp.playedOn,
-      { whiteMs, blackMs },
-    );
-    return { ok: true, data: mapGame(done ?? saved.row) };
+    return games.pushMove(await getSql(), context, data, games.stampOf(data));
   });
 
 export const endGame = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
-  .validator(
-    (input: {
-      gameId: number;
-      kind: "resign" | "timeout" | "draw";
-      loser?: "w" | "b";
-      localDate?: string;
-      hour?: number;
-    }) => input,
-  )
+  .validator((input: games.EndInput & When) => input)
   .handler(async ({ context, data }): Promise<Ok<GameDTO>> => {
-    const sql = await getSql();
-    const row = await loadGame(sql, Number(data.gameId));
-    if (!row || !involved(row, context.userId)) return { ok: false, error: "Partita non trovata." };
-    if (row.status !== "playing") return { ok: true, data: mapGame(row) };
-    const stamp = stampOf(data);
-    if (data.kind === "draw") {
-      if (row.mode === "local" && row.owner_id === context.userId) {
-        const done = await finalize(sql, row, "1/2-1/2", "accordo", stamp.hour, stamp.playedOn);
-        return { ok: true, data: mapGame(done ?? row) };
-      }
-      if (row.mode === "engine" && row.owner_id === context.userId) {
-        const chess = replay(String(row.initial_fen), asMoves(row.moves));
-        const calm = Math.abs(materialBalance(chess)) <= 2 && num(row.move_count) >= 30;
-        const long = num(row.move_count) >= 60;
-        if (!calm && !long) return { ok: false, error: "Stockfish rifiuta la patta." };
-        const done = await finalize(sql, row, "1/2-1/2", "accordo", stamp.hour, stamp.playedOn);
-        return { ok: true, data: mapGame(done ?? row) };
-      }
-      if (row.mode === "online") {
-        const my =
-          row.white_user_id === context.userId
-            ? "w"
-            : row.black_user_id === context.userId
-              ? "b"
-              : null;
-        if (!my) return { ok: false, error: "Non sei seduto a questo tavolo." };
-        if (row.draw_offer && row.draw_offer !== my) {
-          const done = await finalize(sql, row, "1/2-1/2", "accordo", stamp.hour, stamp.playedOn);
-          return { ok: true, data: mapGame(done ?? row) };
-        }
-        const updated =
-          await sql<Row>`update games set draw_offer = ${my} where id = ${num(row.id)} returning *`;
-        return { ok: true, data: mapGame(updated[0] ?? row) };
-      }
-      return { ok: false, error: "Patta non disponibile." };
-    }
-    let loser: "w" | "b" | null = data.loser === "w" || data.loser === "b" ? data.loser : null;
-    if (row.mode === "online") {
-      if (data.kind === "timeout") {
-        const current = await expireIfNeeded(sql, row, stamp.hour, stamp.playedOn);
-        return { ok: true, data: mapGame(current) };
-      }
-      loser =
-        row.white_user_id === context.userId
-          ? "w"
-          : row.black_user_id === context.userId
-            ? "b"
-            : null;
-    } else if (row.owner_id !== context.userId) {
-      return { ok: false, error: "Non puoi chiudere questa partita." };
-    } else if (row.mode === "engine") {
-      loser = row.white_user_id === context.userId ? "w" : "b";
-      if (data.kind === "timeout")
-        loser = data.loser === "w" || data.loser === "b" ? data.loser : loser;
-    } else if (!loser) {
-      loser = turnOf(String(row.fen));
-    }
-    if (!loser) return { ok: false, error: "Manca il colore." };
-    const result: Result = loser === "w" ? "0-1" : "1-0";
-    const reason = data.kind === "timeout" ? "tempo" : "abbandono";
-    const clocks =
-      data.kind === "timeout"
-        ? {
-            whiteMs: loser === "w" ? 0 : numOrNull(row.white_ms),
-            blackMs: loser === "b" ? 0 : numOrNull(row.black_ms),
-          }
-        : undefined;
-    const done = await finalize(sql, row, result, reason, stamp.hour, stamp.playedOn, clocks);
-    return { ok: true, data: mapGame(done ?? row) };
+    return games.endGame(await getSql(), context, data, games.stampOf(data));
   });
-
-function materialBalance(chess: Chess): number {
-  const val: Record<string, number> = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
-  let s = 0;
-  for (const line of chess.board()) {
-    for (const p of line) {
-      if (!p) continue;
-      s += (p.color === "w" ? 1 : -1) * (val[p.type] ?? 0);
-    }
-  }
-  return s;
-}
 
 export const undoMove = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator((input: { gameId: number }) => input)
   .handler(async ({ context, data }): Promise<Ok<GameDTO>> => {
-    const sql = await getSql();
-    const row = await loadGame(sql, Number(data.gameId));
-    if (!row || row.owner_id !== context.userId)
-      return { ok: false, error: "Non puoi ritirare la mossa." };
-    if (row.status !== "playing" || (row.mode !== "engine" && row.mode !== "local")) {
-      return { ok: false, error: "Ritiro non disponibile." };
-    }
-    const moves = asMoves(row.moves);
-    if (!moves.length) return { ok: false, error: "Non c'è nulla da ritirare." };
-    let drop = 1;
-    if (row.mode === "engine") {
-      const humanWhite = row.white_user_id === context.userId;
-      const turn = turnOf(String(row.fen));
-      const humanTurn = humanWhite ? turn === "w" : turn === "b";
-      if (humanTurn && moves.length >= 2) drop = 2;
-    }
-    const next = moves.slice(0, moves.length - drop);
-    const prev = next[next.length - 1];
-    const clocks = {
-      whiteMs: prev ? prev.whiteMs : numOrNull(row.time_initial_ms),
-      blackMs: prev ? prev.blackMs : numOrNull(row.time_initial_ms),
-      clockAt: numOrNull(row.clock_at_ms),
-    };
-    const saved = await writePosition(sql, row, next, clocks, null);
-    if (!saved.row.rated) return { ok: true, data: mapGame(saved.row) };
-    // Ritirare è permesso, ma la partita smette di contare per il punteggio.
-    const plain =
-      await sql<Row>`update games set rated = false where id = ${num(row.id)} returning *`;
-    return { ok: true, data: mapGame(plain[0] ?? saved.row) };
+    return games.undoMove(await getSql(), context, Number(data.gameId));
   });
 
 export const saveAnalysis = createServerFn({ method: "POST" })
@@ -900,10 +292,11 @@ export const saveAnalysis = createServerFn({ method: "POST" })
   .validator((input: { gameId: number; plies: PlyNote[] }) => input)
   .handler(async ({ context, data }): Promise<Ok<GameDTO>> => {
     const sql = await getSql();
-    const row = await loadGame(sql, Number(data.gameId));
-    if (!row || !involved(row, context.userId)) return { ok: false, error: "Partita non trovata." };
+    const row = await games.loadGame(sql, Number(data.gameId));
+    if (!row || !games.participants(row).includes(context.userId))
+      return { ok: false, error: "Partita non trovata." };
     if (row.status !== "finished") return { ok: false, error: "Analizza una partita conclusa." };
-    const moves = asMoves(row.moves);
+    const moves = games.asMoves(row.moves);
     const plies = Array.isArray(data.plies) ? data.plies.slice(0, 600) : [];
     if (plies.length !== moves.length)
       return { ok: false, error: "L'analisi non copre la partita." };
@@ -938,8 +331,8 @@ export const saveAnalysis = createServerFn({ method: "POST" })
       inaccuracies_black = ${sum.inaccuraciesBlack}
       where id = ${num(row.id)}
       returning *`;
-    for (const uid of participants(updated[0] ?? row)) await syncAchievements(sql, uid);
-    return { ok: true, data: mapGame(updated[0] ?? row) };
+    for (const uid of games.participants(updated[0] ?? row)) await syncAchievements(sql, uid);
+    return { ok: true, data: games.mapGame(updated[0] ?? row) };
   });
 
 export const importPgn = createServerFn({ method: "POST" })
@@ -951,7 +344,7 @@ export const importPgn = createServerFn({ method: "POST" })
     const text = String(data.pgn || "");
     if (text.length < 4) return { ok: false, error: "PGN vuoto." };
     if (text.length > 150_000) return { ok: false, error: "PGN troppo lungo." };
-    const stamp = stampOf(data);
+    const stamp = games.stampOf(data);
     const chunks = splitPgn(text).slice(0, 20);
     let count = 0;
     for (const chunk of chunks) {
@@ -979,8 +372,8 @@ export const importPgn = createServerFn({ method: "POST" })
       const result = headerResult ?? outcome?.result ?? null;
       const reason = outcome?.reason ?? "importata";
       const facts = factsOf(chess);
-      const white = cleanName(headers.White, "Bianco");
-      const black = cleanName(headers.Black, "Nero");
+      const white = games.cleanName(headers.White, "Bianco");
+      const black = games.cleanName(headers.Black, "Nero");
       const pgn = buildPgn({
         initialFen,
         white,
@@ -1003,7 +396,7 @@ export const importPgn = createServerFn({ method: "POST" })
       count += 1;
     }
     if (!count) return { ok: false, error: "Nessuna partita riconosciuta nel PGN." };
-    if (stamp.playedOn) await touchDay(sql, context.userId, stamp.playedOn);
+    if (stamp.playedOn) await games.touchDay(sql, context.userId, stamp.playedOn);
     await syncAchievements(sql, context.userId);
     return { ok: true, data: { count } };
   });
@@ -1012,15 +405,5 @@ export const deleteGame = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator((input: { gameId: number }) => input)
   .handler(async ({ context, data }): Promise<Ok<{ id: number }>> => {
-    const sql = await getSql();
-    const row = await loadGame(sql, Number(data.gameId));
-    if (!row || row.owner_id !== context.userId)
-      return { ok: false, error: "Non puoi eliminare questa partita." };
-    if (row.mode === "online" && row.status === "playing") {
-      return { ok: false, error: "Partita online in corso." };
-    }
-    await sql`delete from games where id = ${num(row.id)} and owner_id = ${context.userId}`;
-    return { ok: true, data: { id: num(row.id) } };
+    return games.deleteGame(await getSql(), context, Number(data.gameId));
   });
-
-export { resultLabel };

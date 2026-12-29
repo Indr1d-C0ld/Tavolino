@@ -26,6 +26,7 @@ import { adoptGuest } from "../server/guest";
 import { logAccess } from "../server/access-log";
 import { seedAccounts } from "../server/seed";
 import { readSettings } from "../server/settings";
+import { clientIp } from "./client-ip";
 import { pgliteDialect } from "./pglite-dialect";
 
 void ensureDbReady();
@@ -62,11 +63,6 @@ const database = databaseUrl
   ? new Pool({ connectionString: databaseUrl })
   : { dialect: pgliteDialect(() => getPglite()), type: "postgres" as const };
 
-function clientIp(headers: Headers | undefined): string | null {
-  const forwarded = headers?.get("x-forwarded-for")?.split(",")[0]?.trim();
-  return forwarded || headers?.get("x-real-ip") || null;
-}
-
 function guestName(): string {
   return `Ospite ${String(Math.floor(1000 + Math.random() * 9000))}`;
 }
@@ -100,8 +96,11 @@ export const auth = betterAuth({
     cookiePrefix: "tavolino",
     // I cookie valgono solo sotto /tavolino: gli altri siti di Balthasar non li ricevono.
     defaultCookieAttributes: { path: BASE_PATH || "/" },
-    // Dietro il proxy Apache di Balthasar l'indirizzo vero arriva in X-Forwarded-For.
-    ipAddress: { ipAddressHeaders: ["x-forwarded-for", "x-real-ip"] },
+    // Il proxy Apache di Balthasar accoda l'indirizzo vero a X-Forwarded-For. Con un proxy
+    // fidato Better Auth legge la lista da destra; senza, una lista di due voci la scarta e
+    // passerebbe a X-Real-IP, che scrive il visitatore: cambiandolo a ogni richiesta si
+    // aggirava il limite ai tentativi di accesso.
+    ipAddress: { ipAddressHeaders: ["x-forwarded-for"], trustedProxies: ["127.0.0.1", "::1"] },
   },
 
   // Ogni nuova sessione (accesso con password od ospite) finisce nel registro accessi.

@@ -21,8 +21,8 @@ apparecchiarne uno vostro.
   caso: i più bassi si accontentano di mosse meno buone, entro un limite preciso. Le prime
   mosse vengono dal repertorio di aperture, così le partite non cominciano tutte uguali.
 - **Suggerimenti** e valutazione dal vivo nelle partite non valutate.
-- **In due allo stesso tavolo**, passandosi il dispositivo. Si gira la scacchiera con un
-  tocco.
+- **In due di persona**, con un solo tablet o telefono come scacchiera comune: fra due
+  account, con i punti per tutti e due, o contro un ospite ([come funziona](#in-due-sullo-stesso-schermo)).
 - **A distanza.** Uno apre una stanza, manda il codice all'altro e la partita si gioca in
   diretta.
 - **Orologio facoltativo**: 1+0, 3+2, 5+0, 10+5, 15+10, 30+0 o una cadenza a scelta.
@@ -33,6 +33,35 @@ apparecchiarne uno vostro.
   muovere, con la casa letta ad alta voce dai lettori di schermo.
 - Patta, abbandono, mossa ritirata, promozione a scelta, pezzi catturati e vantaggio di
   materiale, mosse in notazione italiana (R D T A C), suono dei pezzi sul legno.
+
+## In due sullo stesso schermo
+
+![Anna e Luca giocano faccia a faccia con un tablet in mezzo al tavolo](docs/img/in-due.jpg)
+
+Si sceglie «In due», poi con chi:
+
+- **Un giocatore registrato.** L'altro si siede scrivendo il suo nome utente e la sua
+  password sul dispositivo di chi ospita. La partita entra nell'archivio di tutti e due, conta
+  per i traguardi di tutti e due e, se è valutata, sposta i due punteggi.
+- **Un ospite**, con un nome scritto a mano: il punteggio non si muove.
+
+La scacchiera si dispone in tre modi, ricordati dal dispositivo:
+
+| Disposizione | Quando serve |
+|---|---|
+| **Faccia a faccia** | Il dispositivo sta in mezzo al tavolo: ognuno vede diritti i propri pezzi, il proprio orologio e la propria scelta di promozione |
+| **Gira a ogni mossa** | Ci si passa il telefono: dopo la mossa la scacchiera si volta verso chi deve muovere |
+| **Ferma** | Seduti fianco a fianco |
+
+- **La password non apre l'account.** Chi si siede ottiene un posto, legato a quella sessione
+  di chi ospita: serve solo a giocare quella partita. Dura dodici ore dall'ultima mossa e
+  finisce prima se ci si alza o se chi ospita esce. Dopo cinque password sbagliate si
+  aspettano dieci minuti, e ogni tentativo finisce nel registro dell'amministratore.
+- **L'orologio lo tiene il server** e parte con la prima mossa, così c'è il tempo di sistemarsi.
+- **Abbandono e patta** chiedono conferma e dicono i nomi. In valutata le mosse non si
+  ritirano; in amichevole sì.
+- **Rivincita** con un tocco, a colori scambiati. Lo schermo resta acceso finché si gioca.
+- L'altro giocatore può seguire la partita anche dal suo dispositivo, senza poter muovere.
 
 ## Quanto sono forti i livelli
 
@@ -267,6 +296,11 @@ Qualche dettaglio:
   altri siti vengono respinte con Fetch Metadata (`Sec-Fetch-Site`).
 - **Registro accessi e presenza** scritti dagli hook di Better Auth: ogni nuova sessione,
   ogni tentativo fallito con l'indirizzo, l'ultima attività di ognuno.
+- **Partite in transazione.** Mosse, chiusure e punteggi passano da un'unica funzione che
+  blocca la riga (`src/lib/server/games.ts`): due richieste arrivate insieme non assegnano due
+  volte i punti. Nelle partite fra due persone il tempo lo decide il server.
+- **Limite ai tentativi d'accesso** per indirizzo. Vale l'ultimo indirizzo di
+  `X-Forwarded-For`, quello scritto dal proxy; ciò che manda il visitatore non conta.
 - **Migrazioni** SQL in `migrations/`, applicate in ordine: da sole all'avvio con
   PGlite, con `npm run db:migrate` su Postgres.
 - **Stato per il monitoraggio**: `GET /tavolino/api/stato` restituisce in JSON giocatori,
@@ -280,11 +314,12 @@ src/
     api/             Better Auth e stato per il monitoraggio
   components/chess/  scacchiera, pezzi, texture, schermata di gioco
   lib/chess/         dominio: temi, livelli, scelta delle mosse, aperture, enigmi, Elo, analisi, motore
-  lib/server/        funzioni server: partite, allenamento, pannello, regolazioni, ospiti, account iniziali
+  lib/server/        funzioni server (`chess.ts`, `table.ts`, …) e regole delle partite, senza HTTP (`games.ts`, `seats.ts`)
   lib/auth/          Better Auth, middleware, sessione nel browser
 migrations/          schema SQL
 scripts/motore/      torneo che misura i livelli, controllo delle aperture
 scripts/enigmi/      generatore di enigmi e risolutore di matti
+scripts/prove/       test delle partite sul codice vero, con un database temporaneo
 deploy/              servizio systemd, proxy Apache, script di pubblicazione
 android/             app per Android (Trusted Web Activity con Bubblewrap)
 public/engines/      Stockfish in WebAssembly
@@ -316,6 +351,8 @@ viene mai cambiata: dopo il primo avvio il file si può cancellare.
 
 Altri comandi: `npm run typecheck`, `npm run lint`, `npm test`, `npm run build`.
 
+Il server di sviluppo ascolta solo su questa macchina, non sulla rete di casa.
+
 ## Pubblicazione
 
 `npm run build` produce in `.output/` un server Node autosufficiente, con PGlite e
@@ -339,7 +376,8 @@ node .output/server/index.mjs
 | `TAVOLINO_BASE` | il prefisso, al momento del build (predefinito `/tavolino/`) |
 | `HOST`, `PORT` | dove ascolta il server |
 
-Davanti ci va un proxy che conservi il prefisso e passi l'indirizzo del visitatore. Con
+Davanti ci va un proxy che conservi il prefisso e **accodi** l'indirizzo del visitatore a
+`X-Forwarded-For`, come fa Apache da solo; il proxy deve stare sulla stessa macchina. Con
 Apache (`deploy/tavolino.conf`):
 
 ```apache
@@ -368,6 +406,12 @@ Sono scritti per Balthasar, ma si adattano cambiando host e cartelle.
   ricalcolarle.
 - **Le analisi fatte prima della versione 1.0.1** usavano una formula sbagliata: basta
   premere «Ricalcola con Stockfish» per aggiornarle.
+- **Contro il motore ci si fida del browser**: Stockfish gira lì, quindi le sue mosse e i
+  tempi di quelle partite li manda il dispositivo. Chi sa usare gli strumenti del browser può
+  gonfiarsi il punteggio; fra due persone no.
+- **L'archivio** mostra le ultime 60 partite.
+- **Con un Postgres vero** (`DATABASE_URL`) le transazioni non sono state provate: noi usiamo
+  PGlite.
 - **Le partite a distanza** si aggiornano interrogando il server ogni poco più di un
   secondo, non con una connessione in tempo reale.
 - **Niente email**: non c'è conferma dell'indirizzo né recupero della password. Una

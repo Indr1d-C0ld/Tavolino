@@ -94,6 +94,7 @@ export function Board({
   onMove,
   arrows = [],
   marks = {},
+  turned = null,
 }: {
   fen: string;
   orientation: "white" | "black";
@@ -107,6 +108,8 @@ export function Board({
   arrows?: Arrow[];
   /** Case da evidenziare: casa → tono. */
   marks?: Record<string, Tone>;
+  /** Colore di chi siede dall'altra parte dello schermo: i suoi pezzi si disegnano capovolti. */
+  turned?: "w" | "b" | null;
 }) {
   const theme = themeById(themeId);
   const wrap = useRef<HTMLDivElement>(null);
@@ -258,6 +261,7 @@ export function Board({
   /** Spessore della cornice, in % del lato. */
   const rim = framed ? 4.2 : 0;
   const coordsInSquares = coords && !framed;
+  const turnedClass = (code: string) => (code[0] === turned ? "rotate-180" : "");
   return (
     <div
       className={`relative w-full ${framed ? "rounded-md shadow-2xl" : ""}`}
@@ -404,7 +408,7 @@ export function Board({
             return (
               <div
                 key={p.id}
-                className="absolute grid place-items-center"
+                className={`absolute grid place-items-center ${turnedClass(p.code)}`}
                 style={{
                   left: `${pos.x}%`,
                   top: `${pos.y}%`,
@@ -438,7 +442,7 @@ export function Board({
               if (!piece) return null;
               return (
                 <div
-                  className="pointer-events-none absolute z-10 grid place-items-center"
+                  className={`pointer-events-none absolute z-10 grid place-items-center ${turnedClass(piece.code)}`}
                   style={{
                     width: rect.width / 8,
                     height: rect.width / 8,
@@ -453,7 +457,9 @@ export function Board({
           : null}
       </div>
       {promo ? (
-        <div className="absolute inset-0 z-20 grid place-items-center bg-bg/70">
+        <div
+          className={`absolute inset-0 z-20 grid place-items-center bg-bg/70 ${turnedClass(chess.turn())}`}
+        >
           <div className="flex gap-2 rounded-2xl border border-line bg-surface p-3">
             {(["q", "r", "b", "n"] as Promo[]).map((p) => (
               <button

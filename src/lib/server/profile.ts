@@ -66,7 +66,7 @@ select
   count(*) filter (where g.mode = 'engine' and g.status = 'finished' and ((g.white_user_id = me.uid and g.result = '1-0') or (g.black_user_id = me.uid and g.result = '0-1'))) as engine_wins,
   max(g.engine_level) filter (where g.mode = 'engine' and ((g.white_user_id = me.uid and g.result = '1-0') or (g.black_user_id = me.uid and g.result = '0-1'))) as max_engine,
   count(*) filter (where g.mode = 'engine' and g.result = '1/2-1/2' and g.engine_level >= 6 and (g.white_user_id = me.uid or g.black_user_id = me.uid)) as draws_strong,
-  count(*) filter (where g.mode = 'local' and g.status = 'finished' and g.owner_id = me.uid) as local_games,
+  count(*) filter (where g.status = 'finished' and ((g.mode = 'local' and g.owner_id = me.uid) or g.mode = 'table')) as local_games,
   count(*) filter (where g.mode = 'online' and g.status = 'finished' and (g.white_user_id = me.uid or g.black_user_id = me.uid)) as online_games,
   count(*) filter (where g.mode = 'import' and g.owner_id = me.uid) as imports,
   count(*) filter (where g.analysis is not null and (g.white_user_id = me.uid or g.black_user_id = me.uid or g.owner_id = me.uid)) as analyzed,
@@ -171,7 +171,10 @@ export async function loadSnap(
 }
 
 export async function syncAchievements(sql: Sql, uid: string) {
-  const profile = await ensureProfile(sql, uid);
+  // Il profilo non si crea qui: chi ha giocato ce l'ha già, e per un account eliminato
+  // rinascerebbe come «Giocatore» in classifica.
+  const [profile] = await sql<Row>`select * from profiles where user_id = ${uid}`;
+  if (!profile) return;
   const snap = await loadSnap(
     sql,
     uid,

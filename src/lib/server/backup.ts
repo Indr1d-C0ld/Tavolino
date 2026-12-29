@@ -11,6 +11,7 @@ export async function backupData() {
     profili: await sql`select * from profiles`,
     punteggi: await sql`select * from rating_points`,
     partite: await sql`select * from games`,
+    partite_nascoste: await sql`select * from hidden_games`,
     traguardi: await sql`select * from achievements`,
     enigmi: await sql`select * from puzzle_profile`,
     enigmi_tentati: await sql`select * from puzzle_attempts`,

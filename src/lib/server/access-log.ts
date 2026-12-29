@@ -1,6 +1,11 @@
 import { getSql } from "@/lib/db";
 
-/** Registro accessi: non deve mai far fallire un accesso, quindi gli errori si limitano al log. */
+/**
+ * Registro accessi. Oltre alle voci scritte qui ci sono quelle del secondo posto a un
+ * dispositivo («tavolo», «tavolo fallito», «tavolo bloccato»), scritte da `seats.ts`: lì `user_id` è chi
+ * ospita e `identifier` l'account che si è seduto o che si è provato.
+ *
+ * Non deve mai far fallire un accesso, quindi gli errori si limitano al log. */
 export async function logAccess(entry: {
   kind: "accesso" | "fallito" | "uscita";
   userId?: string | null;

@@ -39,7 +39,7 @@ async function stato(request: Request): Promise<Response> {
     from games`;
   const [a] = await sql<Row>`select
       count(*) filter (where kind = 'accesso') as accessi,
-      count(*) filter (where kind = 'fallito') as falliti
+      count(*) filter (where kind in ('fallito', 'tavolo fallito', 'tavolo bloccato')) as falliti
     from access_log where at > now() - interval '24 hours'`;
   const [ultima] =
     await sql<Row>`select white_name, black_name, mode, result, result_reason, finished_at

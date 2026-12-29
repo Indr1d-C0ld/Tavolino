@@ -1,28 +1,28 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import { Chess } from "chess.js";
 import { Board, type Arrow } from "./board";
-import { MoveList, StepButtons } from "./move-list";
+import { GamePanel } from "./game-panel";
 import { PieceDefs, PieceSvg } from "./pieces";
+import { Setup, type PlayMode } from "./setup";
+import { useSeats, useTableLayout } from "./table-setup";
 import { frameTexture, squareTexture } from "./textures";
 import { Btn, Field, FieldGroup, Panel, TextInput } from "@/components/ui";
+import { useCurrentUser } from "@/lib/auth/use-current-user";
+import { remaining, serverClock, sharedScreen } from "@/lib/chess/clock";
 import { engine, whiteEval, type EngineState } from "@/lib/chess/engine";
 import { playWood } from "@/lib/chess/sound";
 import {
   BOARD_THEMES,
+  DEFAULT_PREFS,
   LEVELS,
   START_FEN,
   PIECE_SETS,
   TIME_PRESETS,
-  bucketLabel,
-  bucketOf,
-  clockLabel,
   formatClock,
   levelById,
   localStamp,
   playUci,
-  resultLabel,
   themeById,
   turnOf,
   type BoardTheme,
@@ -35,46 +35,70 @@ import {
   getGame,
   getMe,
   joinRoom,
+  listGames,
   pushMove,
   undoMove,
   updateProfile,
   type GameDTO,
 } from "@/lib/server/chess";
+import { useWakeLock } from "@/lib/use-wake-lock";
 
-type Orientation = "white" | "black";
+/** Partita in memoria, con l'istante (di questo dispositivo) in cui è arrivata dal server. */
+type LiveGame = GameDTO & { seenAt: number };
 
-function clocksOf(
-  game: GameDTO,
-  now: number,
-  anchor: number,
-): { w: number | null; b: number | null } {
-  if (game.initialMs == null || game.status !== "playing")
-    return { w: game.whiteMs, b: game.blackMs };
-  const turn = turnOf(game.fen);
-  if (game.mode === "online" && game.clockAt) {
-    const elapsed = Date.now() - game.clockAt;
-    return {
-      w: turn === "w" ? (game.whiteMs ?? 0) - elapsed : game.whiteMs,
-      b: turn === "b" ? (game.blackMs ?? 0) - elapsed : game.blackMs,
-    };
-  }
-  const elapsed = now - anchor;
-  return {
-    w: turn === "w" ? (game.whiteMs ?? 0) - elapsed : game.whiteMs,
-    b: turn === "b" ? (game.blackMs ?? 0) - elapsed : game.blackMs,
-  };
+const seen = (game: GameDTO): LiveGame => ({ ...game, seenAt: Date.now() });
+
+/** Quanto spesso si richiede la partita quando a muoverla può essere un altro dispositivo. */
+function pollEvery(game: GameDTO | undefined, uid: string | undefined): number | false {
+  if (!game || game.status === "finished") return false;
+  if (game.mode === "online") return 1200;
+  // Allo stesso tavolo muove solo chi ospita: l'altro, dal suo dispositivo, guarda o abbandona.
+  if (game.mode === "table") return game.ownerId === uid ? 10_000 : 2_500;
+  return false;
+}
+
+/** Partita rimasta aperta, proposta mentre se ne prepara un'altra. */
+function OpenGame({ uid, onResume }: { uid: string | undefined; onResume: (id: number) => void }) {
+  const games = useQuery({
+    queryKey: ["games"],
+    enabled: Boolean(uid),
+    queryFn: async () => {
+      const res = await listGames();
+      if (!res.ok) throw new Error(res.error);
+      return res.data;
+    },
+  });
+  const open = games.data?.find((g) => g.status === "playing" || g.status === "waiting");
+  if (!open) return null;
+  return (
+    <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-primary/40 bg-primary/10 px-3 py-2">
+      <p className="min-w-0 text-sm">
+        <span className="block text-xs text-muted">
+          {open.status === "waiting" ? "Stanza aperta" : "Partita in corso"}
+        </span>
+        <span className="block truncate">
+          {open.whiteName} — {open.blackName}
+        </span>
+      </p>
+      <Btn onClick={() => onResume(open.id)}>Riprendi</Btn>
+    </div>
+  );
 }
 
 export function PlayScreen({
-  resumeId,
+  gameId: id,
   room,
   startFen,
+  onGame,
 }: {
-  resumeId?: string;
+  /** Partita aperta: sta nell'indirizzo, così resta la stessa ricaricando la pagina. */
+  gameId: number | null;
   room?: string;
   startFen?: string;
+  onGame: (id: number | null) => void;
 }) {
   const qc = useQueryClient();
+  const user = useCurrentUser();
   const me = useQuery({
     queryKey: ["me"],
     queryFn: async () => {
@@ -83,21 +107,20 @@ export function PlayScreen({
       return res.data;
     },
   });
-  const [id, setId] = useState<number | null>(resumeId ? Number(resumeId) : null);
+  const uid = me.data?.userId;
   const [error, setError] = useState<string | null>(null);
   const [thinking, setThinking] = useState(false);
   const [engineLabel, setEngineLabel] = useState("Stockfish 19");
   const [engineState, setEngineState] = useState<EngineState>(engine.state);
   const [liveCp, setLiveCp] = useState<number | null>(null);
-  const [orientation, setOrientation] = useState<Orientation>("white");
   const [settings, setSettings] = useState(false);
-  const [confirm, setConfirm] = useState(false);
-  const [now, setNow] = useState(() => performance.now());
-  const anchor = useRef(performance.now());
-  const flagged = useRef(false);
+  const [now, setNow] = useState(() => Date.now());
+  /** Quando è cambiata la posizione, e quando si è detto al server che un tempo è finito. */
+  const anchor = useRef(Date.now());
+  const flagged = useRef(0);
   const joined = useRef(false);
 
-  const [mode, setMode] = useState<"engine" | "local" | "online">("engine");
+  const [mode, setMode] = useState<PlayMode>("engine");
   const [color, setColor] = useState<"white" | "black" | "random">(
     startFen && turnOf(startFen) === "b" ? "black" : "white",
   );
@@ -108,17 +131,12 @@ export function PlayScreen({
   const [chosenLevel, setLevel] = useState<number | null>(null);
   const [rated, setRated] = useState(true);
   const [guest, setGuest] = useState("Ospite");
+  const [rivalPick, setRivalPick] = useState<string | null>(null);
   const [fen, setFen] = useState(startFen ?? "");
   const [code, setCode] = useState(room ?? "");
   const [copied, setCopied] = useState(false);
 
-  const prefs: Prefs = me.data?.prefs ?? {
-    board: "noce",
-    pieces: "legno",
-    coords: true,
-    dots: true,
-    sound: true,
-  };
+  const prefs: Prefs = me.data?.prefs ?? DEFAULT_PREFS;
 
   // Finché non si sceglie, l'avversario proposto è quello più vicino al proprio punteggio.
   const level =
@@ -142,26 +160,80 @@ export function PlayScreen({
 
   const gameQuery = useQuery({
     queryKey: ["live", id],
-    enabled: id != null && Number.isFinite(id),
+    enabled: id != null,
     queryFn: async () => {
       const res = await getGame({ data: { id: id as number, ...localStamp() } });
       if (!res.ok) throw new Error(res.error);
-      return res.data;
+      // Una risposta partita prima dell'ultima mossa può arrivare dopo: non la cancella.
+      const held = qc.getQueryData<LiveGame>(["live", id]);
+      return held && held.serverNow > res.data.serverNow ? held : seen(res.data);
     },
-    refetchInterval: (query) => {
-      const g = query.state.data;
-      return g && g.mode === "online" && g.status !== "finished" ? 1200 : false;
-    },
+    refetchInterval: (query) => pollEvery(query.state.data, uid),
   });
-  const game = gameQuery.data ?? null;
+  const game = id != null ? (gameQuery.data ?? null) : null;
+  const host = Boolean(game && uid && game.ownerId === uid);
+  const shared = Boolean(game && sharedScreen(game.mode));
+
+  /** Mette in memoria la partita appena ricevuta e, se è finita, aggiorna punteggi ed elenchi. */
+  function keep(next: GameDTO) {
+    qc.setQueryData(["live", next.id], seen(next));
+    if (next.status !== "finished") return;
+    for (const key of ["me", "games", "growth"]) void qc.invalidateQueries({ queryKey: [key] });
+    // Al tavolo cambiano anche i punti dell'altro, mostrati accanto al suo nome.
+    if (next.mode === "table") void qc.invalidateQueries({ queryKey: ["seats"] });
+  }
+
+  function open(next: GameDTO) {
+    keep(next);
+    void qc.invalidateQueries({ queryKey: ["games"] });
+    setError(null);
+    setLiveCp(null);
+    onGame(next.id);
+  }
+
+  /** Tempi rimasti ai due in questo momento. */
+  const clocks = (g: LiveGame, at: number) =>
+    remaining(g, Math.max(0, at - g.seenAt), Math.max(0, at - anchor.current));
+
+  const seats = useSeats(
+    Boolean(user && !user.isAnonymous) &&
+      (game ? game.mode === "table" && host : mode === "table" && id == null),
+  );
+  const rivalId = game?.whiteUserId === uid ? game?.blackUserId : game?.whiteUserId;
+  const seated = seats.data ? seats.data.some((s) => s.userId === rivalId) : null;
+  const chosenRival =
+    seats.data?.find((s) => s.userId === rivalPick)?.userId ?? seats.data?.[0]?.userId ?? null;
+
+  const [layout, setLayout] = useTableLayout();
+  /** Girata a mano: vale per la partita che si sta guardando. */
+  const [flipped, setFlipped] = useState(false);
+  const base = baseSide(game, me.data, color);
+  // Chi guarda da un altro dispositivo ha la scacchiera dal suo lato e basta.
+  const arranged = shared && host ? layout : "ferma";
+  const [facing, setFacing] = useState<"w" | "b">("w");
+  const facingFor = useRef<number | null>(null);
+  const bottom = arranged === "gira" && game ? facing : flipped ? other(base) : base;
+  const top = other(bottom);
+
+  useWakeLock(shared && game?.status === "playing");
 
   useEffect(() => {
-    if (resumeId && Number(resumeId) !== id) setId(Number(resumeId));
-  }, [resumeId, id]);
+    setFlipped(false);
+    setError(null);
+  }, [id]);
+
+  // Dopo la mossa si lascia vedere dov'è finito il pezzo, poi la scacchiera si volta.
+  useEffect(() => {
+    if (!game || arranged !== "gira" || game.status !== "playing") return;
+    const wait = facingFor.current === game.id ? 450 : 0;
+    facingFor.current = game.id;
+    const timer = window.setTimeout(() => setFacing(turnOf(game.fen)), wait);
+    return () => window.clearTimeout(timer);
+  }, [game?.id, game?.fen, game?.status, arranged]);
 
   useEffect(() => {
-    anchor.current = performance.now();
-    flagged.current = false;
+    anchor.current = Date.now();
+    flagged.current = 0;
     setAhead(null);
     setLook(null);
     setHint(null);
@@ -169,42 +241,40 @@ export function PlayScreen({
 
   useEffect(() => {
     if (!game || game.status !== "playing" || game.initialMs == null) return;
-    const timer = window.setInterval(() => setNow(performance.now()), 200);
+    const timer = window.setInterval(() => setNow(Date.now()), 200);
     return () => window.clearInterval(timer);
   }, [game?.id, game?.status, game?.initialMs]);
 
+  // Tempo finito. A distanza se ne accorge la richiesta periodica; negli altri casi lo si dice
+  // al server, che decide lui: se secondo lui manca ancora un attimo si ridomanda.
   useEffect(() => {
-    if (!game || game.mode === "online" || game.status !== "playing" || game.initialMs == null)
-      return;
-    const shown = clocksOf(game, now, anchor.current);
+    if (!game || !host || game.mode === "online") return;
+    if (game.status !== "playing" || game.initialMs == null) return;
+    const left = clocks(game, now);
     const turn = turnOf(game.fen);
-    const remain = turn === "w" ? shown.w : shown.b;
-    if (remain != null && remain <= 0 && !flagged.current) {
-      flagged.current = true;
-      void endGame({
-        data: { gameId: game.id, kind: "timeout", loser: turn, ...localStamp() },
-      }).then((res) => {
-        if (res.ok) {
-          qc.setQueryData(["live", game.id], res.data);
-          void qc.invalidateQueries({ queryKey: ["me"] });
-          void qc.invalidateQueries({ queryKey: ["games"] });
-        }
+    if (((turn === "w" ? left.w : left.b) ?? 1) > 0 || now - flagged.current < 1000) return;
+    flagged.current = now;
+    if (serverClock(game.mode)) {
+      void gameQuery.refetch().then((res) => {
+        if (res.data?.status === "finished") keep(res.data);
       });
+      return;
     }
-  }, [game, now, qc]);
+    void endGame({
+      data: { gameId: game.id, kind: "timeout", loser: turn, ...localStamp() },
+    }).then((res) => {
+      if (res.ok) keep(res.data);
+    });
+  }, [game, host, now]);
 
   useEffect(() => {
     if (!room || joined.current || !me.data) return;
     joined.current = true;
     void joinRoom({ data: { code: room } }).then((res) => {
       if (!res.ok) setError(res.error);
-      else {
-        setId(res.data.id);
-        qc.setQueryData(["live", res.data.id], res.data);
-        setOrientation(res.data.whiteUserId === me.data?.userId ? "white" : "black");
-      }
+      else open(res.data);
     });
-  }, [room, me.data, qc]);
+  }, [room, me.data]);
 
   // Stockfish pesa 1,8 MB: si comincia a scaricarlo appena si apre il tavolo.
   useEffect(() => {
@@ -217,14 +287,13 @@ export function PlayScreen({
   }, []);
 
   useEffect(() => {
-    if (!game || game.mode !== "engine" || game.status !== "playing" || !me.data) {
+    if (!game || game.mode !== "engine" || game.status !== "playing" || !host) {
       setThinking(false);
       return;
     }
     const turn = turnOf(game.fen);
     const mine =
-      (turn === "w" && game.whiteUserId === me.data.userId) ||
-      (turn === "b" && game.blackUserId === me.data.userId);
+      (turn === "w" && game.whiteUserId === uid) || (turn === "b" && game.blackUserId === uid);
     if (mine) {
       setThinking(false);
       return;
@@ -254,28 +323,23 @@ export function PlayScreen({
         setLiveCp(found.info ? whiteEval(game.fen, found.info).cp : null);
         const uci = found.uci;
         if (!uci || uci === "0000" || cancel) return;
-        const shown = clocksOf(game, performance.now(), anchor.current);
+        const left = clocks(game, Date.now());
         const res = await pushMove({
           data: {
             gameId: game.id,
             uci,
             expected: game.moveCount,
-            whiteMs: shown.w,
-            blackMs: shown.b,
+            whiteMs: left.w,
+            blackMs: left.b,
             ...localStamp(),
           },
         });
         if (cancel) return;
         if (!res.ok) setError(res.error);
         else {
-          qc.setQueryData(["live", game.id], res.data);
+          keep(res.data);
           if (prefs.sound)
             playWood(uci.length > 4 || res.data.moves.at(-1)?.san.includes("x") === true);
-          if (res.data.status === "finished") {
-            void qc.invalidateQueries({ queryKey: ["me"] });
-            void qc.invalidateQueries({ queryKey: ["games"] });
-            void qc.invalidateQueries({ queryKey: ["growth"] });
-          }
         }
       } catch (err) {
         if (!cancel && !(err instanceof Error && err.message === "annullata")) {
@@ -289,10 +353,27 @@ export function PlayScreen({
       cancel = true;
       engine.stop();
     };
-  }, [game?.id, game?.fen, game?.status, game?.moveCount, me.data?.userId, prefs.sound, qc]);
+  }, [game?.id, game?.fen, game?.status, game?.moveCount, host, uid, prefs.sound, qc]);
 
   const start = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (rematch?: GameDTO) => {
+      if (rematch) {
+        // Rivincita: stesse regole, colori scambiati.
+        const wasWhite = baseSide(rematch, me.data, "white") === "w";
+        return createGame({
+          data: {
+            mode: rematch.mode === "table" ? "table" : "local",
+            color: wasWhite ? "black" : "white",
+            rated: rematch.rated,
+            initialMs: rematch.initialMs,
+            incrementMs: rematch.incrementMs,
+            level,
+            guest: wasWhite ? rematch.blackName : rematch.whiteName,
+            fen: rematch.initialFen === START_FEN ? "" : rematch.initialFen,
+            rivalId: (wasWhite ? rematch.blackUserId : rematch.whiteUserId) ?? undefined,
+          },
+        });
+      }
       const chosen = TIME_PRESETS.find((p) => p.id === preset) ?? TIME_PRESETS[0];
       const initialMs = useCustom ? Math.round(customMin * 60_000) : chosen.initialMs;
       const incrementMs = useCustom ? Math.round(customInc * 1000) : chosen.incrementMs;
@@ -306,29 +387,22 @@ export function PlayScreen({
           level,
           guest,
           fen: fen.trim(),
+          rivalId: chosenRival ?? undefined,
         },
       });
     },
+    onError: () => setError("Il server non risponde: controlla la connessione e riprova."),
     onSuccess: (res) => {
-      if (!res.ok) {
-        setError(res.error);
-        return;
-      }
-      setError(null);
-      setId(res.data.id);
-      qc.setQueryData(["live", res.data.id], res.data);
-      const mine =
-        res.data.whiteUserId === me.data?.userId
-          ? "white"
-          : res.data.blackUserId === me.data?.userId
-            ? "black"
-            : color === "black"
-              ? "black"
-              : "white";
-      setOrientation(mine);
-      setLiveCp(null);
+      if (res.ok) open(res.data);
+      else refused(res.error);
     },
   });
+
+  /** Il server ha detto di no: se manca l'altro giocatore si rimostra il modulo per sedersi. */
+  function refused(message: string) {
+    setError(message);
+    void qc.invalidateQueries({ queryKey: ["seats"] });
+  }
 
   const move = useMutation({
     onMutate: (uci: string) => {
@@ -346,62 +420,49 @@ export function PlayScreen({
     },
     mutationFn: async (uci: string) => {
       if (!game) throw new Error("Nessuna partita");
-      const shown = clocksOf(game, performance.now(), anchor.current);
+      const left = clocks(game, Date.now());
       return pushMove({
         data: {
           gameId: game.id,
           uci,
           expected: game.moveCount,
-          whiteMs: shown.w,
-          blackMs: shown.b,
+          whiteMs: left.w,
+          blackMs: left.b,
           ...localStamp(),
         },
       });
     },
     onSuccess: (res) => {
-      if (!game) return;
-      if (!res.ok) {
-        setAhead(null);
-        setError(res.error);
-      } else {
+      if (res.ok) {
         setError(null);
-        qc.setQueryData(["live", game.id], res.data);
-        if (res.data.status === "finished") {
-          void qc.invalidateQueries({ queryKey: ["me"] });
-          void qc.invalidateQueries({ queryKey: ["games"] });
-          void qc.invalidateQueries({ queryKey: ["growth"] });
-        }
+        keep(res.data);
+        return;
       }
+      setAhead(null);
+      refused(res.error);
+      void gameQuery.refetch();
     },
   });
 
   async function finish(kind: "resign" | "draw", loser?: "w" | "b") {
     if (!game) return;
     const res = await endGame({ data: { gameId: game.id, kind, loser, ...localStamp() } });
-    if (!res.ok) setError(res.error);
+    if (!res.ok) refused(res.error);
     else {
       setError(null);
-      setConfirm(false);
-      qc.setQueryData(["live", game.id], res.data);
-      if (res.data.status === "finished") {
-        void qc.invalidateQueries({ queryKey: ["me"] });
-        void qc.invalidateQueries({ queryKey: ["games"] });
-        void qc.invalidateQueries({ queryKey: ["growth"] });
-      }
+      keep(res.data);
     }
   }
 
-  const shown = game ? clocksOf(game, now, anchor.current) : { w: null, b: null };
-  const top = orientation === "white" ? "b" : "w";
-  const bottom = orientation === "white" ? "w" : "b";
+  const left = game ? clocks(game, now) : { w: null, b: null };
   const turn = game ? turnOf(game.fen) : "w";
   const myTurn = Boolean(
     game &&
-    me.data &&
+    uid &&
     game.status === "playing" &&
-    ((game.mode === "local" && game.ownerId === me.data.userId) ||
-      (turn === "w" && game.whiteUserId === me.data.userId) ||
-      (turn === "b" && game.blackUserId === me.data.userId)),
+    (shared
+      ? host && (game.mode === "local" || seated === true)
+      : (turn === "w" ? game.whiteUserId : game.blackUserId) === uid),
   );
   const optimistic = ahead && game && ahead.count === game.moveCount ? ahead : null;
   const past = game && look != null && look < game.moves.length ? look : null;
@@ -421,6 +482,8 @@ export function PlayScreen({
       ? (game.moves[past - 1] ?? null)
       : (optimistic?.last ?? game.moves.at(-1) ?? null);
   const taken = materialOf(shownFen);
+  // Dall'altra parte dello schermo c'è una persona: i suoi pezzi e il suo orologio sono suoi.
+  const turned = arranged === "fronte" ? top : null;
 
   async function askHint() {
     if (!game || hinting) return;
@@ -436,26 +499,31 @@ export function PlayScreen({
     }
   }
 
+  const row = (side: "w" | "b") =>
+    game ? (
+      <ClockRow
+        name={side === "w" ? game.whiteName : game.blackName}
+        taken={taken[side]}
+        pieceSet={prefs.pieces}
+        ms={left[side]}
+        active={game.status === "playing" && turn === side}
+        you={!(shared && host) && (side === "w" ? game.whiteUserId : game.blackUserId) === uid}
+        turned={turned === side}
+      />
+    ) : null;
+
   return (
     <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_22rem]">
-      <div className="mx-auto w-full max-w-[44rem]">
-        {game ? (
-          <ClockRow
-            name={top === "w" ? game.whiteName : game.blackName}
-            taken={taken[top]}
-            pieceSet={prefs.pieces}
-            ms={top === "w" ? shown.w : shown.b}
-            active={game.status === "playing" && turn === top}
-            you={
-              top === "w"
-                ? game.whiteUserId === me.data?.userId
-                : game.blackUserId === me.data?.userId
-            }
-          />
-        ) : null}
+      <div
+        className={`mx-auto w-full ${
+          // Un tablet sdraiato è basso: la scacchiera e i due orologi devono starci tutti.
+          shared && host ? "max-w-[min(44rem,max(20rem,calc(100dvh-14rem)))]" : "max-w-[44rem]"
+        }`}
+      >
+        {row(top)}
         <Board
           fen={shownFen}
-          orientation={game ? orientation : color === "black" ? "black" : "white"}
+          orientation={bottom === "w" ? "white" : "black"}
           themeId={prefs.board}
           pieceSet={prefs.pieces}
           coords={prefs.coords}
@@ -463,21 +531,11 @@ export function PlayScreen({
           lastMove={shownLast}
           arrows={hint && past == null ? [hint] : []}
           movable={movable}
+          turned={turned}
           onMove={(from, to, promotion) => move.mutate(from + to + (promotion ?? ""))}
         />
         {game ? (
-          <ClockRow
-            name={bottom === "w" ? game.whiteName : game.blackName}
-            taken={taken[bottom]}
-            pieceSet={prefs.pieces}
-            ms={bottom === "w" ? shown.w : shown.b}
-            active={game.status === "playing" && turn === bottom}
-            you={
-              bottom === "w"
-                ? game.whiteUserId === me.data?.userId
-                : game.blackUserId === me.data?.userId
-            }
-          />
+          row(bottom)
         ) : (
           <p className="mt-3 text-sm text-muted">Scegli come sederti. Il punteggio resta tuo.</p>
         )}
@@ -498,18 +556,19 @@ export function PlayScreen({
         {game ? (
           <GamePanel
             game={game}
+            uid={uid ?? null}
+            seated={seated}
             error={error}
-            confirm={confirm}
-            setConfirm={setConfirm}
             thinking={thinking}
-            onResign={() => void finish("resign", game.mode === "local" ? turn : undefined)}
+            onResign={(loser) => void finish("resign", loser)}
             onDraw={() => void finish("draw")}
             onUndo={() =>
               void undoMove({ data: { gameId: game.id } }).then((res) => {
-                if (!res.ok) setError(res.error);
+                if (!res.ok) refused(res.error);
                 else {
                   engine.stop();
-                  qc.setQueryData(["live", game.id], res.data);
+                  setError(null);
+                  keep(res.data);
                 }
               })
             }
@@ -519,13 +578,21 @@ export function PlayScreen({
               game.mode === "engine" && !game.rated && movable ? () => void askHint() : undefined
             }
             hinting={hinting}
-            onFlip={() => setOrientation((o) => (o === "white" ? "black" : "white"))}
+            onFlip={arranged === "gira" ? undefined : () => setFlipped((f) => !f)}
             onNew={() => {
               engine.stop();
-              setId(null);
-              setError(null);
               setLiveCp(null);
+              onGame(null);
             }}
+            onRematch={
+              shared &&
+              host &&
+              game.status === "finished" &&
+              (game.mode === "local" || seated === true) &&
+              !start.isPending
+                ? () => start.mutate(game)
+                : undefined
+            }
             onCopy={async () => {
               if (!game.roomCode) return;
               try {
@@ -537,50 +604,67 @@ export function PlayScreen({
               }
             }}
             copied={copied}
+            layout={layout}
+            onLayout={setLayout}
           />
+        ) : id != null ? (
+          <div className="space-y-3">
+            <p className={`text-sm ${gameQuery.error ? "text-bad" : "text-muted"}`}>
+              {gameQuery.error instanceof Error ? gameQuery.error.message : "Apro la partita…"}
+            </p>
+            {gameQuery.error ? <Btn onClick={() => onGame(null)}>Nuova partita</Btn> : null}
+          </div>
         ) : (
-          <Setup
-            mode={mode}
-            setMode={setMode}
-            color={color}
-            setColor={setColor}
-            preset={preset}
-            setPreset={(id) => {
-              setPreset(id);
-              setUseCustom(false);
-            }}
-            useCustom={useCustom}
-            setUseCustom={setUseCustom}
-            customMin={customMin}
-            setCustomMin={setCustomMin}
-            customInc={customInc}
-            setCustomInc={setCustomInc}
-            level={level}
-            setLevel={setLevel}
-            rated={rated}
-            setRated={setRated}
-            guest={guest}
-            setGuest={setGuest}
-            fen={fen}
-            setFen={setFen}
-            code={code}
-            setCode={setCode}
-            busy={start.isPending}
-            error={error}
-            onStart={() => start.mutate()}
-            onJoin={() => {
-              void joinRoom({ data: { code } }).then((res) => {
-                if (!res.ok) setError(res.error);
-                else {
-                  setError(null);
-                  setId(res.data.id);
-                  qc.setQueryData(["live", res.data.id], res.data);
-                  setOrientation(res.data.whiteUserId === me.data?.userId ? "white" : "black");
-                }
-              });
-            }}
-            onSettings={() => setSettings(true)}
-          />
+          <>
+            <OpenGame uid={uid} onResume={onGame} />
+            <Setup
+              mode={mode}
+              setMode={(next) => {
+                setMode(next);
+                setError(null);
+              }}
+              name={me.data?.displayName ?? "chi ospita"}
+              anonymous={user?.isAnonymous !== false}
+              seats={seats.data ?? []}
+              rivalId={chosenRival}
+              setRivalId={setRivalPick}
+              layout={layout}
+              setLayout={setLayout}
+              color={color}
+              setColor={setColor}
+              preset={preset}
+              setPreset={(next) => {
+                setPreset(next);
+                setUseCustom(false);
+              }}
+              useCustom={useCustom}
+              setUseCustom={setUseCustom}
+              customMin={customMin}
+              setCustomMin={setCustomMin}
+              customInc={customInc}
+              setCustomInc={setCustomInc}
+              level={level}
+              setLevel={setLevel}
+              rated={rated}
+              setRated={setRated}
+              guest={guest}
+              setGuest={setGuest}
+              fen={fen}
+              setFen={setFen}
+              code={code}
+              setCode={setCode}
+              busy={start.isPending}
+              error={error}
+              onStart={() => start.mutate(undefined)}
+              onJoin={() => {
+                void joinRoom({ data: { code } }).then((res) => {
+                  if (!res.ok) setError(res.error);
+                  else open(res.data);
+                });
+              }}
+              onSettings={() => setSettings(true)}
+            />
+          </>
         )}
         {game ? (
           <button
@@ -606,6 +690,21 @@ export function PlayScreen({
       ) : null}
     </div>
   );
+}
+
+const other = (side: "w" | "b"): "w" | "b" => (side === "w" ? "b" : "w");
+
+/** Il lato di chi guarda: quello che sta in basso quando la scacchiera non è girata a mano. */
+function baseSide(
+  game: GameDTO | null,
+  me: { userId: string; displayName: string } | undefined,
+  chosen: "white" | "black" | "random",
+): "w" | "b" {
+  if (!game) return chosen === "black" ? "b" : "w";
+  if (game.mode === "local" || game.mode === "import")
+    // Qui i giocatori sono solo nomi: chi ospita si riconosce dal suo.
+    return me && game.blackName === me.displayName && game.whiteName !== me.displayName ? "b" : "w";
+  return me && game.blackUserId === me.userId ? "b" : "w";
 }
 
 /** La posizione scritta nel campo FEN, se sta in piedi; altrimenti quella di partenza. */
@@ -646,6 +745,7 @@ function ClockRow({
   you,
   taken,
   pieceSet,
+  turned,
 }: {
   name: string;
   taken: { codes: string[]; lead: number };
@@ -653,11 +753,13 @@ function ClockRow({
   ms: number | null;
   active: boolean;
   you: boolean;
+  /** Rivolto a chi siede dall'altra parte dello schermo. */
+  turned: boolean;
 }) {
   const low = ms != null && ms < 20_000;
   return (
     <div
-      className={`my-2 flex items-center justify-between rounded-xl border px-3 py-2 ${active ? "border-primary bg-raised" : "border-line bg-surface"}`}
+      className={`my-2 flex items-center justify-between rounded-xl border px-3 py-2 ${active ? "border-primary bg-raised" : "border-line bg-surface"} ${turned ? "rotate-180" : ""}`}
     >
       <span className="min-w-0">
         <span className="block truncate text-sm">
@@ -681,362 +783,6 @@ function ClockRow({
       <span className={`font-display text-lg tabular-nums ${low ? "text-bad" : "text-fg"}`}>
         {ms == null ? "∞" : formatClock(ms)}
       </span>
-    </div>
-  );
-}
-
-function GamePanel({
-  game,
-  error,
-  confirm,
-  setConfirm,
-  thinking,
-  onResign,
-  onDraw,
-  onUndo,
-  onFlip,
-  onNew,
-  onCopy,
-  copied,
-  look,
-  onLook,
-  onHint,
-  hinting,
-}: {
-  game: GameDTO;
-  error: string | null;
-  confirm: boolean;
-  setConfirm: (v: boolean) => void;
-  thinking: boolean;
-  onResign: () => void;
-  onDraw: () => void;
-  onUndo: () => void;
-  onFlip: () => void;
-  onNew: () => void;
-  onCopy: () => void;
-  copied: boolean;
-  look: number | null;
-  onLook: (ply: number) => void;
-  onHint?: () => void;
-  hinting: boolean;
-}) {
-  const here = look ?? game.moves.length;
-  const offset = turnOf(game.initialFen) === "b" ? 1 : 0;
-  const delta =
-    game.whiteDelta != null || game.blackDelta != null
-      ? [
-          game.whiteDelta != null
-            ? `Bianco ${game.whiteDelta > 0 ? "+" : ""}${game.whiteDelta}`
-            : null,
-          game.blackDelta != null
-            ? `Nero ${game.blackDelta > 0 ? "+" : ""}${game.blackDelta}`
-            : null,
-        ]
-          .filter(Boolean)
-          .join(" · ")
-      : null;
-  return (
-    <div className="space-y-3">
-      <div className="flex items-baseline justify-between gap-2">
-        <h2 className="font-display text-2xl">
-          {game.status === "waiting"
-            ? "Stanza aperta"
-            : game.status === "finished"
-              ? "Conclusa"
-              : "In corso"}
-        </h2>
-        <span className="text-xs text-muted">{clockLabel(game.initialMs, game.incrementMs)}</span>
-      </div>
-      {game.opening ? <p className="text-sm text-muted">{game.opening}</p> : null}
-      {game.status === "waiting" && game.roomCode ? (
-        <div className="rounded-xl border border-line bg-raised p-3">
-          <p className="text-xs text-muted">Codice per l'altro giocatore</p>
-          <p className="font-display text-3xl tracking-[0.2em]">{game.roomCode}</p>
-          <Btn kind="ghost" className="mt-2" onClick={onCopy}>
-            {copied ? "Copiato" : "Copia codice"}
-          </Btn>
-        </div>
-      ) : null}
-      {game.status === "finished" ? (
-        <div className="space-y-1">
-          <p className="text-sm">{resultLabel(game.result, game.resultReason)}</p>
-          {delta ? <p className="text-sm tabular-nums text-primary">{delta}</p> : null}
-          {game.rated ? <p className="text-xs text-muted">Valutata</p> : null}
-        </div>
-      ) : null}
-      {game.drawOffer && game.status === "playing" ? (
-        <p className="text-sm text-primary">Patta proposta.</p>
-      ) : null}
-      <MoveList
-        sans={game.moves.map((m) => m.san)}
-        offset={offset}
-        here={here}
-        onPick={onLook}
-        className="max-h-56"
-      />
-      {game.moves.length ? (
-        <StepButtons index={here} total={game.moves.length} onStep={onLook} />
-      ) : null}
-      {look != null && game.status === "playing" ? (
-        <p className="text-xs text-primary">
-          Stai riguardando una posizione passata: vai in fondo per continuare.
-        </p>
-      ) : null}
-      {error ? <p className="text-sm text-bad">{error}</p> : null}
-      <div className="grid grid-cols-2 gap-2">
-        {game.status === "playing" && game.mode !== "online" ? (
-          <Btn kind="ghost" onClick={onUndo} disabled={!game.moves.length || thinking}>
-            Ritira
-          </Btn>
-        ) : null}
-        {onHint ? (
-          <Btn kind="ghost" onClick={onHint} disabled={hinting}>
-            {hinting ? "Ci penso…" : "Suggerimento"}
-          </Btn>
-        ) : null}
-        {game.status === "playing" ? (
-          confirm ? (
-            <Btn kind="danger" onClick={onResign}>
-              Conferma
-            </Btn>
-          ) : (
-            <Btn kind="ghost" onClick={() => setConfirm(true)}>
-              Abbandona
-            </Btn>
-          )
-        ) : null}
-        {game.status === "playing" ? (
-          <Btn kind="ghost" onClick={onDraw}>
-            Proponi patta
-          </Btn>
-        ) : null}
-        <Btn kind="ghost" onClick={onFlip}>
-          Gira
-        </Btn>
-        {game.status === "finished" ? (
-          <Link
-            to="/partita/$id"
-            params={{ id: String(game.id) }}
-            className="inline-flex h-11 items-center justify-center rounded-xl bg-primary px-4 text-sm font-medium text-primary-ink"
-          >
-            Analizza
-          </Link>
-        ) : null}
-        <Btn kind="primary" onClick={onNew}>
-          Nuova
-        </Btn>
-      </div>
-      {game.rated && game.status === "playing" && game.mode === "engine" ? (
-        <p className="text-xs text-muted">
-          Partita valutata: se ritiri una mossa smette di contare per il punteggio.
-        </p>
-      ) : null}
-    </div>
-  );
-}
-
-function Setup(props: {
-  mode: "engine" | "local" | "online";
-  setMode: (m: "engine" | "local" | "online") => void;
-  color: "white" | "black" | "random";
-  setColor: (c: "white" | "black" | "random") => void;
-  preset: string;
-  setPreset: (id: string) => void;
-  useCustom: boolean;
-  setUseCustom: (v: boolean) => void;
-  customMin: number;
-  setCustomMin: (n: number) => void;
-  customInc: number;
-  setCustomInc: (n: number) => void;
-  level: number;
-  setLevel: (n: number) => void;
-  rated: boolean;
-  setRated: (v: boolean) => void;
-  guest: string;
-  setGuest: (v: string) => void;
-  fen: string;
-  setFen: (v: string) => void;
-  code: string;
-  setCode: (v: string) => void;
-  busy: boolean;
-  error: string | null;
-  onStart: () => void;
-  onJoin: () => void;
-  onSettings: () => void;
-}) {
-  return (
-    <div className="space-y-4">
-      <h2 className="font-display text-2xl">Nuova partita</h2>
-      <div className="grid grid-cols-3 gap-2">
-        {(
-          [
-            ["engine", "Motore"],
-            ["local", "In due"],
-            ["online", "Stanza"],
-          ] as const
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => props.setMode(id)}
-            aria-pressed={props.mode === id}
-            className={`h-11 rounded-xl border text-sm ${props.mode === id ? "border-primary bg-primary text-primary-ink" : "border-line bg-raised text-fg"}`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-      <FieldGroup label="Colore">
-        <div className="grid grid-cols-3 gap-2">
-          {(
-            [
-              ["white", "Bianco"],
-              ["black", "Nero"],
-              ["random", "Caso"],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => props.setColor(id)}
-              aria-pressed={props.color === id}
-              className={`h-11 rounded-xl border text-sm ${props.color === id ? "border-primary text-primary" : "border-line text-muted"}`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      </FieldGroup>
-      <FieldGroup label="Tempo">
-        <div className="flex flex-wrap gap-2">
-          {TIME_PRESETS.map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              onClick={() => props.setPreset(p.id)}
-              className={`h-10 rounded-full border px-3 text-sm ${!props.useCustom && props.preset === p.id ? "border-primary text-primary" : "border-line text-muted"}`}
-            >
-              {p.label}
-            </button>
-          ))}
-          <button
-            type="button"
-            onClick={() => props.setUseCustom(true)}
-            className={`h-10 rounded-full border px-3 text-sm ${props.useCustom ? "border-primary text-primary" : "border-line text-muted"}`}
-          >
-            Altro
-          </button>
-        </div>
-        {props.useCustom ? (
-          <div className="grid grid-cols-2 gap-2">
-            <TextInput
-              type="number"
-              min={1}
-              max={180}
-              value={props.customMin}
-              onChange={(e) => props.setCustomMin(Number(e.target.value))}
-              aria-label="Minuti"
-            />
-            <TextInput
-              type="number"
-              min={0}
-              max={180}
-              value={props.customInc}
-              onChange={(e) => props.setCustomInc(Number(e.target.value))}
-              aria-label="Incremento in secondi"
-            />
-          </div>
-        ) : (
-          <p className="text-xs text-muted">
-            {(() => {
-              const p = TIME_PRESETS.find((t) => t.id === props.preset) ?? TIME_PRESETS[0];
-              return bucketLabel(bucketOf(p.initialMs, p.incrementMs));
-            })()}
-          </p>
-        )}
-      </FieldGroup>
-      {props.mode === "engine" ? (
-        <div className="space-y-2">
-          <span className="text-xs tracking-wide text-muted uppercase">Avversario</span>
-          <div className="grid grid-cols-2 gap-2" role="group" aria-label="Forza del motore">
-            {LEVELS.map((l) => (
-              <button
-                key={l.level}
-                type="button"
-                aria-pressed={props.level === l.level}
-                onClick={() => props.setLevel(l.level)}
-                className={`flex h-10 items-center justify-between gap-1 rounded-xl border px-2.5 text-[13px] transition ${
-                  props.level === l.level
-                    ? "border-primary bg-primary/10 text-primary"
-                    : "border-line text-muted hover:border-muted hover:text-fg"
-                }`}
-              >
-                <span className="truncate">{l.name}</span>
-                <span className="text-xs tabular-nums">{l.rating}</span>
-              </button>
-            ))}
-          </div>
-          <p className="text-xs text-muted">{levelById(props.level).blurb}</p>
-        </div>
-      ) : null}
-      {props.mode === "local" ? (
-        <Field label="Nome dell'ospite">
-          <TextInput value={props.guest} onChange={(e) => props.setGuest(e.target.value)} />
-        </Field>
-      ) : null}
-      {props.mode !== "local" ? (
-        <label className="flex items-center gap-2 text-sm">
-          <input
-            type="checkbox"
-            className="size-4 accent-primary"
-            disabled={Boolean(props.fen.trim())}
-            checked={props.rated && !props.fen.trim()}
-            onChange={(e) => props.setRated(e.target.checked)}
-          />
-          {props.fen.trim() ? "Da una posizione scelta: non valutata" : "Partita valutata"}
-        </label>
-      ) : (
-        <p className="text-xs text-muted">In due allo stesso schermo non muove il punteggio.</p>
-      )}
-      <details open={Boolean(props.fen.trim())}>
-        <summary className="cursor-pointer text-sm text-muted hover:text-fg">
-          Parti da un'altra posizione
-        </summary>
-        <div className="mt-2">
-          <Field label="Posizione in formato FEN">
-            <TextInput
-              value={props.fen}
-              placeholder="Vuoto: posizione di partenza"
-              onChange={(e) => props.setFen(e.target.value)}
-            />
-          </Field>
-        </div>
-      </details>
-      {props.error ? <p className="text-sm text-bad">{props.error}</p> : null}
-      <Btn kind="primary" className="w-full" disabled={props.busy} onClick={props.onStart}>
-        {props.mode === "online" ? "Apri stanza" : "Inizia"}
-      </Btn>
-      <div className="border-t border-line pt-3">
-        <Field label="Entra in una stanza">
-          <div className="flex gap-2">
-            <TextInput
-              value={props.code}
-              onChange={(e) => props.setCode(e.target.value.toUpperCase())}
-              placeholder="Codice"
-            />
-            <Btn kind="ghost" onClick={props.onJoin}>
-              Entra
-            </Btn>
-          </div>
-        </Field>
-      </div>
-      <button
-        type="button"
-        className="text-sm text-muted underline-offset-4 hover:underline"
-        onClick={props.onSettings}
-      >
-        Aspetto del tavolo
-      </button>
     </div>
   );
 }
@@ -1207,5 +953,3 @@ function Settings({
     </div>
   );
 }
-
-export const LEVEL_NAMES = LEVELS.map((l) => l.name);

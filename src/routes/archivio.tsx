@@ -3,7 +3,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Shell } from "@/components/shell";
 import { Btn, Chips, PageHead, Panel } from "@/components/ui";
+import { serverClock, sharedScreen } from "@/lib/chess/clock";
 import { clockLabel, localStamp, resultLabel } from "@/lib/chess/domain";
+import { useMe } from "@/lib/use-me";
 import { deleteGame, importPgn, listGames } from "@/lib/server/chess";
 import { createFileRoute } from "@tanstack/react-router";
 
@@ -19,6 +21,7 @@ function Archive() {
 
 function ArchiveBody() {
   const qc = useQueryClient();
+  const { me } = useMe();
   const [pgn, setPgn] = useState("");
   const [note, setNote] = useState<string | null>(null);
   const [filter, setFilter] = useState<"tutte" | "engine" | "local" | "online" | "import">("tutte");
@@ -46,7 +49,9 @@ function ArchiveBody() {
       }
     },
   });
-  const shown = (games.data ?? []).filter((g) => filter === "tutte" || g.mode === filter);
+  const shown = (games.data ?? []).filter(
+    (g) => filter === "tutte" || (filter === "local" ? sharedScreen(g.mode) : g.mode === filter),
+  );
   return (
     <div className="space-y-4">
       <PageHead title="Archivio">
@@ -133,8 +138,10 @@ function ArchiveBody() {
                 </p>
               </div>
               {game.status === "playing" || game.status === "waiting" ? (
-                <Link to="/" search={{ partita: String(game.id) }} className="text-sm text-primary">
-                  Riprendi
+                <Link to="/" search={{ partita: game.id }} className="text-sm text-primary">
+                  {game.mode === "table" && me && game.ownerId !== me.userId
+                    ? "Guarda"
+                    : "Riprendi"}
                 </Link>
               ) : (
                 <Link
@@ -145,7 +152,7 @@ function ArchiveBody() {
                   Apri
                 </Link>
               )}
-              {game.mode !== "online" || game.status !== "playing" ? (
+              {!serverClock(game.mode) || game.status !== "playing" ? (
                 <button
                   type="button"
                   className={`text-sm ${asking === game.id ? "text-bad" : "text-muted hover:text-fg"}`}
@@ -175,7 +182,7 @@ function ArchiveBody() {
 
 function modeLabel(mode: string) {
   if (mode === "engine") return "Motore";
-  if (mode === "local") return "In due";
+  if (sharedScreen(mode)) return "In due";
   if (mode === "online") return "Stanza";
   return "Importata";
 }

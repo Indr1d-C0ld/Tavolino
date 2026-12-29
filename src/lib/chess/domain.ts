@@ -4,7 +4,11 @@ import { OPENING_LINES, positionKey } from "./openings.ts";
 
 export const START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 
-export type Mode = "engine" | "local" | "online" | "import";
+/**
+ * `local`: in due sullo stesso dispositivo, l'avversario è un nome scritto a mano.
+ * `table`: in due sullo stesso dispositivo, tutti e due con il proprio account.
+ */
+export type Mode = "engine" | "local" | "table" | "online" | "import";
 export type GameStatus = "waiting" | "playing" | "finished";
 export type Result = "1-0" | "0-1" | "1/2-1/2";
 export type Bucket = "none" | "bullet" | "blitz" | "rapid" | "classical";
@@ -1031,8 +1035,11 @@ export function localStamp(): { localDate: string; hour: number } {
   return { localDate: `${y}-${m}-${day}`, hour: d.getHours() };
 }
 
+/** Una data vera in formato AAAA-MM-GG (il 2026-99-99 no). */
 export function validDate(value: string): boolean {
-  return /^\d{4}-\d{2}-\d{2}$/.test(value);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const d = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === value;
 }
 
 export function turnOf(fen: string): "w" | "b" {

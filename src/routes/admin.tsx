@@ -963,14 +963,17 @@ function Connections() {
               <tr key={e.id} className="border-b border-line/60">
                 <td className="px-2 py-2 text-xs whitespace-nowrap">{when(e.at)}</td>
                 <td className="px-2 py-2">
-                  {e.kind === "fallito" ? (
-                    <Badge tone="bad">fallito</Badge>
+                  {/fallito|bloccato/.test(e.kind) ? (
+                    <Badge tone="bad">{e.kind}</Badge>
                   ) : (
                     <Badge tone="good">{e.kind}</Badge>
                   )}
                 </td>
                 <td className="px-2 py-2">
                   {e.name ?? (e.identifier ? `«${e.identifier}»` : "—")}
+                  {e.name && e.identifier ? (
+                    <span className="text-muted"> · posto di «{e.identifier}»</span>
+                  ) : null}
                 </td>
                 <td className="px-2 py-2 font-mono text-xs">{e.ip ?? "—"}</td>
                 <td className="px-2 py-2 text-xs" title={e.userAgent ?? ""}>
@@ -989,7 +992,8 @@ function Connections() {
 
 const MODE_LABEL: Record<string, string> = {
   engine: "Motore",
-  local: "In due",
+  local: "In due, con ospite",
+  table: "In due, due account",
   online: "Stanza",
   import: "Importata",
 };

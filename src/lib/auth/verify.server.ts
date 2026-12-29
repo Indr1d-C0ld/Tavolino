@@ -1,4 +1,5 @@
 import { getRequest } from "@tanstack/react-start/server";
+import { clientIp } from "./client-ip";
 import { auth, seeded } from "./server";
 
 /** Lanciata quando una funzione server richiede un utente e la richiesta non ha sessione. */
@@ -20,6 +21,7 @@ export class ForbiddenError extends Error {
 
 export type VerifiedUser = {
   id: string;
+  sessionId: string | null;
   email: string | null;
   isAnonymous: boolean;
   isAdmin: boolean;
@@ -40,6 +42,7 @@ export async function getSessionUser(): Promise<VerifiedUser | null> {
   };
   return {
     id: u.id,
+    sessionId: session.session?.id ?? null,
     email: u.email ?? null,
     isAnonymous: Boolean(u.isAnonymous),
     isAdmin: (u.role ?? "").split(",").includes("admin"),
@@ -59,6 +62,17 @@ export async function requireUserId(): Promise<string> {
 
 export function requestMeta(): { ip: string | null; userAgent: string | null } {
   const h = getRequest()?.headers;
-  const ip = h?.get("x-forwarded-for")?.split(",")[0]?.trim() || h?.get("x-real-ip") || null;
-  return { ip, userAgent: h?.get("user-agent") ?? null };
+  return { ip: clientIp(h), userAgent: h?.get("user-agent") ?? null };
+}
+
+let nobody: Promise<string> | null = null;
+
+/** La password di un account, senza aprire una sessione (vedi `server/seats.ts`). */
+export async function verifyPassword(hash: string | null, password: string): Promise<boolean> {
+  const { password: tool } = await auth.$context;
+  // Account inesistente: si controlla lo stesso contro un'impronta finta, così il tempo di
+  // risposta non dice se il nome esiste.
+  nobody ??= tool.hash(crypto.randomUUID());
+  const ok = await tool.verify({ hash: hash ?? (await nobody), password });
+  return ok && hash != null;
 }

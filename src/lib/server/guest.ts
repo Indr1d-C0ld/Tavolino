@@ -46,6 +46,10 @@ export async function adoptGuest(guestId: string, userId: string): Promise<void>
     await sql`update games set black_user_id = ${userId} where black_user_id = ${guestId}`;
   }
 
+  await sql`insert into hidden_games (user_id, game_id, hidden_at)
+    select ${userId}, game_id, hidden_at from hidden_games where user_id = ${guestId}
+    on conflict do nothing`;
+
   await sql`insert into achievements (user_id, code, unlocked_at)
     select ${userId}, code, unlocked_at from achievements where user_id = ${guestId}
     on conflict (user_id, code) do nothing`;
