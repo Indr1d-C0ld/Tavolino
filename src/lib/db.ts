@@ -50,11 +50,25 @@ export interface Sql {
  * `_migrations` insert rejects — and would get memoized, poisoning every later
  * `getSql()`). A failed init clears its slot so the next call retries.
  */
-const globalRef = globalThis as typeof globalThis & {
+export type DbGlobal = typeof globalThis & {
   __pgSqlPromise__?: Promise<Sql>;
   __pgliteInstance__?: Promise<import("@electric-sql/pglite").PGlite>;
   __pgliteMigrateChain__?: Promise<void>;
+  __dbBackgroundWork__?: Set<Promise<unknown>>;
 };
+const globalRef = globalThis as DbGlobal;
+
+/**
+ * Segnala un lavoro sul database che non appartiene a nessuna richiesta: allo spegnimento
+ * `src/lib/server/spegnimento.ts` lo lascia finire prima di chiudere PGlite.
+ */
+export function trackBackgroundWork<T>(work: Promise<T>): Promise<T> {
+  const pending = (globalRef.__dbBackgroundWork__ ??= new Set());
+  pending.add(work);
+  const done = () => void pending.delete(work);
+  work.then(done, done);
+  return work;
+}
 
 /**
  * Result-type parity: Postgres sends every value as text plus a type OID — the

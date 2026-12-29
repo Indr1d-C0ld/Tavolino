@@ -94,6 +94,8 @@ export default defineConfig(({ command, isPreview }) => ({
             preset: "node-server",
             // File statici (Stockfish, favicon) serviti sotto lo stesso prefisso dell'app.
             baseURL: base,
+            // Al SIGTERM chiude il database ed esce (solo nell'app compilata, non in sviluppo).
+            plugins: ["./src/lib/server/spegnimento.ts"],
             // PGlite carica pglite.wasm/pglite.data accanto al suo modulo: copiamo il
             // pacchetto intero in .output/server/node_modules invece di impacchettarlo.
             traceDeps: ["@electric-sql/pglite*"],

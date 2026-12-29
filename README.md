@@ -303,6 +303,10 @@ Qualche dettaglio:
   `X-Forwarded-For`, quello scritto dal proxy; ciò che manda il visitatore non conta.
 - **Migrazioni** SQL in `migrations/`, applicate in ordine: da sole all'avvio con
   PGlite, con `npm run db:migrate` su Postgres.
+- **Spegnimento pulito.** Al SIGTERM (o con Ctrl+C) il server non accetta altro, finisce le
+  richieste in corso, chiude PGlite ed esce con codice 0 (`src/lib/server/spegnimento.ts`): di
+  solito in meno di due secondi, poco più di cinque se un visitatore non molla la connessione. Se
+  invece il processo muore di colpo, i dati li recupera il WAL all'avvio seguente.
 - **Stato per il monitoraggio**: `GET /tavolino/api/stato` restituisce in JSON giocatori,
   collegati, partite, allenamento, accessi e regolazioni, ma solo alle richieste fatte dalla macchina
   stessa (senza `X-Forwarded-For`); da fuori risponde 404. Da noi lo legge il bot
@@ -320,7 +324,7 @@ src/
 migrations/          schema SQL
 scripts/motore/      torneo che misura i livelli, controllo delle aperture
 scripts/enigmi/      generatore di enigmi e risolutore di matti
-scripts/prove/       test di partite e copie sul codice vero, con un database temporaneo; prova del ripristino
+scripts/prove/       test di partite e copie sul codice vero, con un database temporaneo; prove di ripristino e spegnimento
 deploy/              servizio systemd, proxy Apache, script di pubblicazione, copie notturne e ripristino
 android/             app per Android (Trusted Web Activity con Bubblewrap)
 public/engines/      Stockfish in WebAssembly
@@ -351,6 +355,14 @@ Gli account vengono creati all'avvio solo se mancano, e una password già esiste
 viene mai cambiata: dopo il primo avvio il file si può cancellare.
 
 Altri comandi: `npm run typecheck`, `npm run lint`, `npm test`, `npm run build`.
+
+Lo spegnimento si prova sull'app compilata, con dati finti in una cartella temporanea: la uccide
+a database aperto, la riaccende e controlla che al SIGTERM esca da sola e in fretta, con ogni riga
+al suo posto.
+
+```bash
+npm run build && node scripts/prove/spegnimento.mjs
+```
 
 Il server di sviluppo ascolta solo su questa macchina, non sulla rete di casa.
 

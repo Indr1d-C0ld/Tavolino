@@ -21,7 +21,7 @@ import { admin, anonymous, username } from "better-auth/plugins";
 import { tanstackStartCookies } from "better-auth/tanstack-start";
 import { randomBytes } from "node:crypto";
 import { Pool } from "pg";
-import { ensureDbReady, getPglite } from "../db";
+import { ensureDbReady, getPglite, trackBackgroundWork } from "../db";
 import { adoptGuest } from "../server/guest";
 import { logAccess } from "../server/access-log";
 import { seedAccounts } from "../server/seed";
@@ -175,10 +175,13 @@ export const auth = betterAuth({
 });
 
 // Account pre-impostati (admin e familiari): vedi `src/lib/server/seed.ts`.
-export const seeded = ensureDbReady().then(() =>
-  seedAccounts(async ({ email, password, name, role, username: user }) => {
-    await auth.api.createUser({
-      body: { email, password, name, role, data: { username: user, displayUsername: user } },
-    });
-  }),
+// Utente e password si scrivono in due tempi: chi spegne aspetta che siano al loro posto.
+export const seeded = trackBackgroundWork(
+  ensureDbReady().then(() =>
+    seedAccounts(async ({ email, password, name, role, username: user }) => {
+      await auth.api.createUser({
+        body: { email, password, name, role, data: { username: user, displayUsername: user } },
+      });
+    }),
+  ),
 );
